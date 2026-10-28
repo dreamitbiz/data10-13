@@ -1,9 +1,9 @@
 // 헤드리스 브라우저로 주요 흐름 점검 (선택 — playwright-core 가 있는 PC 에서만)
 //   PLAYWRIGHT_CORE=/경로/node_modules/playwright-core node scripts/check-browser.mjs
-// file:// 로 index.html 을 열어: 처음 열면 샘플 → ① 업로드 점검 숫자 → ② 판독(검사표 그림 · 가상 AI 답 → 칸 채우기 → 판독 완료)
-// → 가릴 영역 그리기 · 가린 그림 받기 → ③ 합불 결과 엑셀 내려받아 다시 읽기 → ④ 프롬프트에 품번 없음
-// → 모든 자료 지우기 → 샘플 엑셀 · PDF 를 파일 고르기로 넣기 → 폭별 가로 넘침. JS 오류가 하나라도 있으면 실패.
-// BREAK=1 이면 일부러 넓은 상자를 넣어 넘침 점검기가 잡는지 봅니다.
+// file:// 로 index.html 을 열어(2차): 처음 열면 샘플 → 글자 층 4장 자동 읽기 → ① 출하 대조 숫자 → ② 스캔 검사표(파일 이름 힌트 · 같은 모델 항목 미리 채움 · 가상 AI 답)
+// → 식별 안 된 스캔(품번 · 호기를 직접 적고 값 하나를 벗어나게 → 바로 불합격) → ① 숫자가 바뀜 → 가릴 영역 · 가린 그림 받기
+// → ③ 엑셀 다시 읽기 → ④ 프롬프트에 품번 · 모델 없음 → ⑤ 덮어쓰기 → 폭별 가로 넘침 → 모두 지우기 → 출하일정 엑셀 · PDF 를 파일 고르기로 넣기.
+// JS 오류가 하나라도 있으면 실패. BREAK=1 이면 일부러 넓은 상자를 넣어 넘침 점검기가 잡는지 봅니다. SHOTS=<폴더> 면 화면을 찍어 둡니다.
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -21,11 +21,13 @@ const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width:
 const page = await ctx.newPage();
 page.on('pageerror', e => errors.push('pageerror: ' + e.message));
 page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+const outside = [];
+page.on('request', r => { const u = r.url(); if (!/^(file|data|blob):/.test(u)) outside.push(u); });
 page.on('dialog', d => d.accept());
 function ok(cond, msg) { if (!cond) { problems.push(msg); console.log('  FAIL ' + msg); } else console.log('  ok  ' + msg); }
 async function go(hash) { await page.evaluate(h => { location.hash = h; }, hash); await page.waitForTimeout(300); }
 async function click(sel, text) { await page.locator(sel, text ? { hasText: text } : undefined).first().click(); await page.waitForTimeout(300); }
-async function shot(name) { if (shots) await page.screenshot({ path: path.join(shots, name + '.png') }); }
+async function shot(name) { if (shots) await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: false }); }
 async function dl(fn) {
   const [d] = await Promise.all([page.waitForEvent('download'), fn()]);
   const f = path.join(root, '.check-' + Date.now() + path.extname(d.suggestedFilename()));
@@ -34,84 +36,106 @@ async function dl(fn) {
 }
 const db = () => page.evaluate(() => JSON.parse(localStorage.getItem('data10-13.db')));
 const tileText = () => page.evaluate(() => [...document.querySelectorAll('.tile')].map(t => t.innerText.replace(/\s+/g, ' ')));
+const doneCount = (d) => Object.values(d.readings).filter(r => r.done === true).length;
+async function waitIdle() { await page.waitForFunction(() => !document.querySelector('.alert.info') || !/읽는 중/.test(document.querySelector('.alert.info').textContent), null, { timeout: 30000 }); await page.waitForTimeout(300); }
+async function pickFile(name) { await page.selectOption('.read-bar select', { label: [...(await page.$$eval('.read-bar select option', o => o.map(x => x.textContent)))].find(t => t.endsWith(name)) }); await page.waitForTimeout(400); await page.waitForSelector('.page-wrap canvas', { timeout: 20000 }); }
+async function tilesAre(re, msg) { const t = await tileText(); ok(re.every((r, i) => r.test(t[i])), msg + ' — ' + t.join(' | ')); }
 
 await page.goto(url);
-await page.waitForTimeout(600);
+await page.waitForTimeout(800);
+await waitIdle();
 let d = await db();
-ok(d && d.sample && d.plan.length === 33 && d.files.length === 32, '처음 열면 가상 샘플(예정 33 · PDF 32)이 들어감');
-ok(page.url().endsWith('#/check'), '샘플을 넣으면 ① 업로드 점검으로');
-const tiles = await tileText();
-ok(tiles.some(t => /업로드 누락 4로트/.test(t)), '업로드 누락 4로트(스캔 이름 파일 포함) — ' + tiles[1]);
-ok(tiles.some(t => /중복 · 이름 어긋남 1 · 3/.test(t)), '중복 1 · 이름 어긋남 3');
-await shot('check');
+ok(d && d.sample && d.ships.length === 13 && d.files.length === 6, '처음 열면 가상 샘플(출하 13대 · 검사표 6장)');
+ok(doneCount(d) === 4 && d.files.filter(f => f.text === true).length === 4 && d.files.filter(f => f.text === false).length === 2, '글자 층 4장은 바로 읽고, 스캔 2장은 「그림만」 으로 표시');
+ok(page.url().endsWith('#/ship'), '샘플을 넣으면 ① 출하 대조로');
+await tilesAre([/13대/, /검사표 없음 5대/, /불합격 1대/, /미판정 2대/], '① 검사표 없음 5 · 불합격 1 · 미판정 2');
+const lists = await page.evaluate(() => [...document.querySelectorAll('.card h2')].map(h => h.textContent));
+ok(lists.some(t => /식별이 필요한 검사표 \(2\)/.test(t)) && lists.some(t => /출하일정에 없는 검사 \(1\)/.test(t)), '식별 필요 2장 · 출하일정에 없는 검사 1 — ' + lists.filter(t => /식별|없는 검사/.test(t)).join(', '));
+ok(await page.locator('.dd.soon').count() > 0, '출하가 가까운(3일 안) 남은 날을 강조');
+await shot('ship');
 
-// ② 판독
+// ② 스캔 — 파일 이름 힌트 · 같은 모델 항목 미리 채움 · 가상 AI 답
 await go('#/read');
 await page.waitForSelector('.page-wrap canvas', { timeout: 20000 });
 const cw = await page.evaluate(() => { const c = document.querySelector('.page-wrap canvas'); return [c.width, c.height]; });
-ok(cw[0] > 300 && cw[1] > cw[0], '검사표 그림을 그림(' + cw.join('×') + ')');
-const first = await page.evaluate(() => document.querySelector('.read-bar select').selectedOptions[0].textContent);
-ok(/판독 대기/.test(first), '「판독 대기 · 보류」 거름에서 판독 대기 파일부터 — ' + first);
-await click('summary', 'AI 로 읽기');
+ok(cw[0] > 300 && cw[0] > cw[1], '검사표 그림을 그림(가로 양식 ' + cw.join('×') + ')');
+await pickFile('MODEL-A100 상부 #314504.pdf');
+const hint = await page.evaluate(() => ({ yellow: document.querySelectorAll('.from-name').length, hogi: document.querySelector('th.hcol input').value, cells: document.querySelectorAll('td.v input').length }));
+ok(hint.yellow >= 2 && hint.hogi === '314504', '파일 이름에서 짐작한 모델 · 호기를 노란 칸으로 — ' + JSON.stringify(hint));
+ok(hint.cells === 10, '같은 모델 검사표에서 항목 6개(LH/RH 포함 10칸)를 미리 채움 — ' + hint.cells);
 await click('button', '가상 AI 답 예시 넣기');
 await click('button', '답 읽어 칸 채우기');
-const vals = await page.evaluate(() => [...document.querySelectorAll('.item-row input')].map(i => i.value));
-ok(vals.length >= 4 && vals.every(v => v !== ''), 'AI 답으로 칸이 채워짐 — ' + vals.join(', '));
-ok(await page.locator('.item-row.low').count() === 1, '확신 낮은 칸 하나가 노랗게');
-const verdict = await page.locator('.verdict').innerText();
-ok(/판정/.test(verdict), '바로 판정이 보임 — ' + verdict.replace(/\s+/g, ' '));
+const vals = await page.evaluate(() => [...document.querySelectorAll('td.v input')].map(i => i.value));
+ok(vals.length === 10 && vals.every(v => v !== ''), 'AI 답으로 칸이 채워짐 — ' + vals.join(', '));
+ok(await page.locator('td.v input.low').count() === 1, '확신 낮은 칸 하나가 노랗게');
+ok(/합격/.test(await page.locator('tfoot td.jd').first().innerText()), '호기 판정이 바로 보임(상한과 같은 421 은 합격)');
 await shot('read');
-const fname = await page.evaluate(() => document.querySelector('.read-bar select').selectedOptions[0].textContent.replace(/^\[[^\]]+\]\s*/, ''));
 await click('button', '판독 완료 · 다음');
 d = await db();
-const doneOne = Object.values(d.readings).filter(r => r.done === true);
-ok(doneOne.length === 1 && /AI/.test(doneOne[0].by), '판독 완료가 저장됨(AI 읽기 + 사람 확인) — ' + fname);
+const r504 = Object.entries(d.readings).find(([k]) => k.includes('314504'));
+ok(r504 && r504[1].done === true && /AI/.test(r504[1].by) && r504[1].meta.part === 'QA-70011', '판독 완료 저장(AI 읽기 + 사람 확인 · 품번까지)');
 const next = await page.evaluate(() => document.querySelector('.read-bar select').selectedOptions[0].textContent);
-ok(!next.includes(fname), '다음 판독 대기 파일로 넘어감 — ' + next);
+ok(/1013~1015/.test(next), '다음 할 일(식별 안 된 스캔)로 넘어감 — ' + next);
 
-// 손으로 옮기기 + Enter
+// ② 식별 안 된 스캔 — 품번 · 호기를 직접 적고 값 하나를 벗어나게
 await page.waitForSelector('.page-wrap canvas', { timeout: 20000 });
-const inputs = page.locator('.item-row input');
-const n = await inputs.count();
-for (let i = 0; i < n; i++) { await inputs.nth(i).fill(i === 0 ? '999' : ''); }
-await page.waitForTimeout(100);
-ok(/불합격/.test(await page.locator('.verdict').innerText()), '벗어난 값을 적으면 바로 「불합격」');
+ok(await page.locator('td.v input').count() === 0, '처음에는 항목이 없음(모델 · 품번을 모름)');
+await page.fill('input[aria-label="품번"]', 'QA-70011'); await page.press('input[aria-label="품번"]', 'Tab'); await page.waitForTimeout(400);
+ok(await page.locator('td.v input').count() === 10, '품번을 적으면 같은 품번 검사표의 항목을 가져옴');
+await page.fill('th.hcol input', '314505'); await page.press('th.hcol input', 'Tab'); await page.waitForTimeout(400);
+const firstNum = page.locator('td.v input[data-k="2 LH"]');
+await firstNum.fill('430'); await page.waitForTimeout(150);
+ok(await page.evaluate(() => document.querySelector('td.v input[data-k="2 LH"]').parentNode.className.includes('fail')) && /불합격/.test(await page.locator('tfoot td.jd').first().innerText()), '공차 밖 값(420±1 에 430)을 적으면 바로 불합격');
+await firstNum.fill('420.5'); await firstNum.press('Enter'); await page.waitForTimeout(150);
+ok(await page.evaluate(() => document.activeElement && document.activeElement.dataset.k === '2 RH'), 'Enter 로 같은 호기의 아래 칸(2 RH)으로');
+await click('button', '가상 AI 답 예시 넣기');
+await click('button', '답 읽어 칸 채우기');
+await click('button', '판독 완료 · 다음');
+await go('#/ship');
+await tilesAre([/13대/, /검사표 없음 4대/, /불합격 2대/, /미판정 1대/], '스캔 2장을 판독하면 ① 검사표 없음 4 · 불합격 2(외관 NG · 모델+호기로 짝) · 미판정 1');
 
-// 가릴 영역
+// 가릴 영역 · 가린 그림
+await go('#/read');
+await page.waitForSelector('.page-wrap canvas', { timeout: 20000 });
 const masks0 = (await db()).masks.length;
 await click('button', '가릴 영역 그리기');
 const box = await page.locator('.mask-layer').boundingBox();
-await page.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.1);
+await page.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.3);
 await page.mouse.down();
-await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.15, { steps: 5 });
+await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4, { steps: 5 });
 await page.mouse.up();
 await page.waitForTimeout(300);
-ok((await db()).masks.length === masks0 + 1, '끌어서 가릴 영역을 더함');
+ok((await db()).masks.length === masks0 + 1, '끌어서 가릴 영역을 더함(샘플은 결재 · 서명 3곳이 처음부터)');
 await page.waitForSelector('.page-wrap canvas', { timeout: 20000 });
-await click('summary', 'AI 로 읽기');
+const aiOpen = await page.locator('details.block[open] summary', { hasText: 'AI 로 읽기' }).count();
+if (!aiOpen) await click('summary', 'AI 로 읽기');
 const img = await dl(() => page.locator('button', { hasText: '그림 받기' }).first().click());
 ok(img.bytes.length > 20000 && img.bytes[0] === 0xff && img.bytes[1] === 0xd8, '가린 그림을 JPG 로 받음 — ' + img.name + ' ' + Math.round(img.bytes.length / 1024) + 'KB');
 
-// ③ 합불 결과
+// ③ 검사 결과 엑셀
 await go('#/result');
 const x = await dl(() => page.locator('button', { hasText: '엑셀로 내려받기' }).first().click());
 const wb = XLSX.read(x.bytes, { type: 'buffer' });
-ok(['합불_전체', '불합격_리스트', '검사누락_리스트', '월별_요약', '판독값'].every(s => wb.SheetNames.includes(s)), '엑셀 시트 — ' + wb.SheetNames.join(', '));
+ok(['불합격_리스트', '검사_결과', '측정값_전체', '출하_대조', '검사표_없음', '미판정', '식별_필요'].every(s => wb.SheetNames.includes(s)), '엑셀 시트 — ' + wb.SheetNames.join(', '));
 const fails = XLSX.utils.sheet_to_json(wb.Sheets['불합격_리스트']);
-ok(fails.length >= 4 && fails.some(r => r['로트'] === 'A2609-04' && r['벗어난 항목'] === '외경'), '불합격 리스트에 A2609-04 외경 등 ' + fails.length + '줄');
-const miss = XLSX.utils.sheet_to_json(wb.Sheets['검사누락_리스트']);
-ok(miss.filter(r => r['구분'] === '업로드 누락').length === 4, '검사 누락 리스트에 업로드 누락 4건');
-const mon = XLSX.utils.sheet_to_json(wb.Sheets['월별_요약']);
-ok(mon.length === 3 && mon.reduce((a, r) => a + r['예정'], 0) === 33, '월별 요약 3개월 · 예정 합 33');
+ok(fails.length === 2 && fails.some(r => String(r['호기']) === '315010' && r['No'] === '3' && r['구분'] === 'LH' && String(r['적힌 값']) === '49.3') && fails.some(r => String(r['호기']) === '314505' && r['적힌 값'] === 'NG'), '불합격 리스트 — 315010 No 3 LH 49.3 · 314505 외관 NG (' + fails.length + '줄)');
+ok(XLSX.utils.sheet_to_json(wb.Sheets['검사_결과']).length === 10, '검사 결과(호기별) 10대(검사표 6장의 호기)');
+ok(XLSX.utils.sheet_to_json(wb.Sheets['검사표_없음']).length === 4, '검사표 없음 4대');
 await shot('result');
 
 // ④ AI 요약
 await go('#/ai');
 const prompt = await page.locator('pre').first().innerText();
-ok(!/QP-\d/.test(prompt) && /제품1/.test(prompt), '요약 프롬프트에 품번 없음(제품1 …)');
+ok(!/QA-\d|MODEL-[AB]/.test(prompt) && /제품1/.test(prompt), '요약 프롬프트에 품번 · 모델 없음(제품1 · 모델1 …)');
 
-for (const hsh of ['#/spec', '#/settings', '#/import', '#/check']) { await go(hsh); }
-ok(true, '⑤ · 설정 · 자료 넣기 화면 열림');
+// ⑤ 스펙 — 읽은 규격 · 덮어쓰기
+await go('#/spec');
+const specTxt = await page.locator('main').innerText();
+ok(/419 ~ 421/.test(specTxt) && /47\.5 ~ 49/.test(specTxt) && /1\.5 이하/.test(specTxt), '⑤ 검사표 글자에서 읽은 규격(419~421 · 47.5~49 · 1.5 이하)');
+await page.locator('button', { hasText: '덮어쓰기' }).nth(2).click(); await page.waitForTimeout(300);
+ok((await db()).overrides.length === 1, '읽은 규격을 덮어쓰기 표로 옮김');
+for (const hsh of ['#/settings', '#/import']) await go(hsh);
+ok(true, '설정 · 자료 넣기 화면 열림');
 
 // 폭별 가로 넘침
 async function overflow() {
@@ -127,51 +151,51 @@ async function overflow() {
     return bad.slice(0, 3);
   });
 }
-if (process.env.BREAK) await page.evaluate(() => { const b = document.createElement('div'); b.style.width = '2000px'; b.style.height = '5px'; b.id = 'brk'; document.body.appendChild(b); });
+const addBrk = () => page.evaluate(() => { if (document.getElementById('brk')) return; const b = document.createElement('div'); b.style.width = '2000px'; b.style.height = '5px'; b.id = 'brk'; document.body.appendChild(b); });
 for (const w of [360, 390, 768, 1280]) {
   await page.setViewportSize({ width: w, height: 900 });
-  for (const hsh of ['#/import', '#/check', '#/read', '#/result', '#/ai', '#/spec', '#/settings']) {
+  for (const hsh of ['#/import', '#/ship', '#/read', '#/result', '#/ai', '#/spec', '#/settings']) {
     await go(hsh);
     if (hsh === '#/read') await page.waitForSelector('.page-wrap canvas', { timeout: 20000 });
-    if (process.env.BREAK && !(await page.$('#brk'))) await page.evaluate(() => { const b = document.createElement('div'); b.style.width = '2000px'; b.style.height = '5px'; b.id = 'brk'; document.body.appendChild(b); });
+    if (process.env.BREAK) await addBrk();
     const bad = await overflow();
     if (bad.length) problems.push(w + 'px ' + hsh + ' 가로 넘침: ' + bad.join(' | '));
+    if (shots && (w === 390 || w === 1280) && (hsh === '#/read' || hsh === '#/ship')) await shot(w + hsh.replace('#/', '_'));
   }
   console.log('  ..  ' + w + 'px 7화면 넘침 점검');
 }
 await page.setViewportSize({ width: 1440, height: 1000 });
 
-// 모든 자료 지우기 → 파일 고르기로 샘플 넣기
+// 모든 자료 지우기 → 파일 고르기로 넣기
 await go('#/settings');
 await click('button', '모든 자료 지우기');
 d = await db();
-ok(d.plan.length === 0 && d.files.length === 0 && d.cleared, '모든 자료 지움');
-await page.reload(); await page.waitForTimeout(500);
+ok(d.ships.length === 0 && d.files.length === 0 && d.cleared, '모든 자료 지움');
+await page.reload(); await page.waitForTimeout(600);
 ok((await db()).files.length === 0, '지운 뒤 다시 열어도 샘플이 저절로 들어오지 않음');
 await go('#/import');
-const fileInputs = page.locator('input[type=file]');
-await fileInputs.nth(0).setInputFiles(path.join(root, 'samples/검사예정목록_샘플.xlsx'));
-await page.waitForTimeout(500);
-await click('button', '이 내용으로 바꾸기');
-await fileInputs.nth(1).setInputFiles(path.join(root, 'samples/스펙기준표_샘플.xlsx'));
-await page.waitForTimeout(500);
+await page.locator('input[type=file]').nth(0).setInputFiles(path.join(root, 'samples/출하일정_샘플.xlsx'));
+await page.waitForTimeout(600);
+const prev = await page.locator('main').innerText();
+ok(/호기 13개/.test(prev), '출하일정 열 연결 · 미리 보기(호기 13개, 범위 펼침)');
 await click('button', '이 내용으로 바꾸기');
 const pdfDir = path.join(root, 'samples/공유폴더_샘플');
 const pdfs = fs.readdirSync(pdfDir).filter(f => f.endsWith('.pdf')).map(f => path.join(pdfDir, f));
 await page.locator('input[type=file][multiple]').first().setInputFiles(pdfs);
-await page.waitForTimeout(1500);
+await page.waitForTimeout(800); await waitIdle();
 d = await db();
-ok(d.plan.length === 33 && d.specs.length === 13 && d.files.length === 32 && !d.sample, '엑셀 2개 + PDF 32개를 파일 고르기로 넣음');
+ok(d.ships.length === 13 && d.files.length === 6 && !d.sample && doneCount(d) === 4, '엑셀 + PDF 6장을 파일 고르기로 넣음 → 글자 층 4장 자동 읽기');
 await page.locator('input[type=file][multiple]').first().setInputFiles(pdfs.slice(0, 2));
-await page.waitForTimeout(800);
-ok((await db()).files.length === 32, '같은 PDF 를 다시 넣으면 건너뜀');
-await go('#/check');
-ok((await tileText()).some(t => /업로드 누락 4로트/.test(t)), '내 파일로 넣어도 업로드 누락 4로트');
+await page.waitForTimeout(800); await waitIdle();
+ok((await db()).files.length === 6, '같은 PDF 를 다시 넣으면 건너뜀');
+await go('#/ship');
+await tilesAre([/13대/, /검사표 없음 5대/, /불합격 1대/, /미판정 2대/], '내 파일로 넣어도 같은 결과');
 await go('#/read');
 await page.waitForSelector('.page-wrap canvas', { timeout: 20000 });
 ok(true, '넣은 PDF(IndexedDB)를 판독 화면에서 그림');
 
 await browser.close();
+ok(outside.length === 0, '바깥 주소 요청 0건' + (outside.length ? ' — ' + outside.slice(0, 3).join(', ') : ''));
 if (errors.length) problems.push('JS 오류: ' + errors.slice(0, 5).join(' | '));
 console.log(problems.length ? '\n실패 ' + problems.length + '건\n- ' + problems.join('\n- ') : '\n모두 통과');
 process.exitCode = problems.length ? 1 : 0;

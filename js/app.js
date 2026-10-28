@@ -1,4 +1,5 @@
-/* 불량 제품 파악 — 화면 (자료 넣기 · ① 업로드 점검 · ② 판독 · ③ 합불 결과 · ④ AI 요약 · ⑤ 스펙 기준표 · 설정)
+/* 불량 제품 파악 — 화면 (자료 넣기 · ① 출하 대조 · ② 판독 · ③ 검사 결과 · ④ AI 요약 · ⑤ 스펙 · 설정)
+   2차(2026-10-28): 「자주 검사 CHECK SHEET」 양식 · 출하일정 엑셀 · 모델/품번/호기를 검사표 내용으로 식별.
    계산은 js/logic.js(QCLogic), 저장은 js/store.js(QCStore), AI 연결은 js/ai-endpoint.js · js/ai-panel.js.
    뼈대(사이드바 · 표 · 알림 · AI 패널)는 data10-11, PDF 열기(pdf.js)는 data10-03 에서 가져왔습니다. */
 (function () {
@@ -6,7 +7,7 @@
   var L = window.QCLogic, S = window.QCStore, SM = window.QCSample, E = window.AIEndpoint, AIP = window.AIPanel, XLSX = window.XLSX;
   /* 판 맞추기 — 브라우저가 옛 logic.js 와 새 app.js 를 섞어 쓰면(Pages 캐시) 버튼과 결과가 어긋날 수 있어, 섞였으면 계산하지 않고 새로고침을 안내합니다.
      판은 scripts/bump-version.mjs 로 index.html(?v=) · logic.js 와 함께 올립니다. */
-  var APP_VERSION = '2026-10-27.1';
+  var APP_VERSION = '2026-10-28.1';
   if (!L || L.VERSION !== APP_VERSION) {
     var m0 = document.getElementById('main') || document.body;
     m0.innerHTML = '<section class="card" id="versionMismatch"><h1>새 판이 나왔습니다 — 새로고침(Ctrl+F5)해 주세요</h1><p class="alert warn">이 브라우저가 옛 파일과 새 파일을 섞어 불러왔습니다(js/logic.js ' +
@@ -16,7 +17,7 @@
   }
   (function () { var ft = document.querySelector('.site-footer .inner') || document.querySelector('.site-footer'); if (!ft) return; var s = document.createElement('span'); s.className = 'ver'; s.textContent = ' · 판 ' + APP_VERSION; ft.appendChild(s); })();
   var db = S.loadDb();
-  var ui = { cur: '', page: 1, zoom: 'fit', fileFilter: 'todo', checkFilter: 'all', drawMask: false, aiText: '', aiParsed: null, lowConf: [], pendPlan: null, pendSpec: null, errors: [] };
+  var ui = { cur: '', page: 1, zoom: 'fit', fileFilter: 'todo', drawMask: false, aiText: '', aiFor: '', lowConf: [], pendShip: null, pendSpec: null, busy: '' };
   var main = document.getElementById('main');
 
   /* ── 작은 도구 ───────────────────────────── */
@@ -44,7 +45,7 @@
   function toast(msg, err) {
     var t = document.getElementById('toast');
     t.textContent = msg; t.className = 'toast' + (err ? ' error' : ''); t.hidden = false;
-    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, 4000);
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, 4500);
   }
   function save() {
     var ok = S.saveDb(db);
@@ -59,8 +60,12 @@
     function fallback() { var ta = h('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); toast('복사했습니다.'); } catch (e) { toast('복사하지 못했습니다. 직접 선택해 복사해 주세요.', true); } ta.remove(); }
     if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(function () { toast('복사했습니다.'); }, fallback); else fallback();
   }
-  function stamp() { var d = new Date(); function p(n) { return (n < 10 ? '0' : '') + n; } return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes()); }
-  function nowText() { var d = new Date(); function p(n) { return (n < 10 ? '0' : '') + n; } return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
+  function p2(n) { return (n < 10 ? '0' : '') + n; }
+  function stamp() { var d = new Date(); return d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '_' + p2(d.getHours()) + p2(d.getMinutes()); }
+  function nowText() { var d = new Date(); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()); }
+  function todayText() { var d = new Date(); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
+  function refDate() { return L.toDate(db.refDate) || todayText(); }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
   function pageHead(stage, title, lead, right) {
     return h('div', { class: 'page-head' }, h('div', { class: 'titles' }, h('div', { class: 'stage' }, stage), h('h1', null, title), lead ? h('p', { class: 'lead' }, lead) : null), right || null);
   }
@@ -83,34 +88,20 @@
   function st(status, text) { return h('span', { class: 'st ' + status }, text || L.VERDICT_LABEL[status] || status); }
   var pct = function (v) { return L.pctText(v, 1); };
   function settings() { return L.cleanSettings(db.settings); }
-  function rec() { return L.reconcile(db.plan, db.files, db.readings, db.specs, db.settings); }
+  function analysis() { return L.analyze(db.ships, db.files, db.readings, db.overrides, db.settings, refDate()); }
   function fileById(id) { return db.files.filter(function (f) { return f.id === id; })[0] || null; }
+  function ddayCell(n) { return h('span', { class: 'dd' + (n != null && n < 0 ? ' past' : n != null && n <= 3 ? ' soon' : '') }, L.dday(n)); }
+  function readLink(fid, text) { return h('a', { class: 'btn btn-sm', href: '#/read', onclick: function () { ui.cur = fid; ui.page = 1; ui.aiText = ''; ui.lowConf = []; } }, text || '판독'); }
   function emptyNotice(what) {
     return h('section', { class: 'card empty' },
       h('p', null, what || '아직 넣은 자료가 없습니다.'),
-      h('p', null, '검사 예정 목록 · 스펙 기준표 · 검사표 PDF 를 넣거나, 가상 샘플로 먼저 둘러봐 주세요.'),
+      h('p', null, '출하일정 엑셀과 검사표 PDF 를 넣거나, 가상 샘플로 먼저 둘러봐 주세요.'),
       h('div', { class: 'btn-row', style: 'justify-content:center' },
         h('a', { class: 'btn btn-primary', href: '#/import' }, '자료 넣기로'),
         h('button', { type: 'button', class: 'btn', onclick: loadSample }, '샘플로 시작')));
   }
-
-  /* ── 샘플 ───────────────────────────────── */
-  function loadSample() {
-    if ((db.plan.length || db.files.length) && !db.sample && !confirm('지금 자료를 지우고 가상 샘플을 불러올까요?')) return;
-    var d = L.emptyDb();
-    d.plan = SM.plan.map(function (p) { return Object.assign({}, p); });
-    d.specs = SM.specs.map(function (s) { return Object.assign({}, s); });
-    d.planFile = '검사예정목록_샘플.xlsx'; d.specFile = '스펙기준표_샘플.xlsx';
-    d.files = SM.files.map(function (f) { return { id: L.fileId(f.name, f.size), name: f.name, size: f.size, at: '샘플', sample: true, hasPdf: true }; });
-    SM.files.forEach(function (f) { var r = SM.readings[f.name]; if (r) d.readings[L.fileId(f.name, f.size)] = JSON.parse(JSON.stringify(r)); });
-    d.masks = SM.masks.map(function (m) { return Object.assign({}, m); });
-    d.settings = L.cleanSettings({ nameRule: SM.nameRule });
-    d.sample = true;
-    db = d; ui.cur = ''; ui.aiParsed = null; ui.aiText = '';
-    S.clearPdf(); docCache = {}; canvasCache = {}; save();
-    toast('가상 샘플을 불러왔습니다 — 예정 33로트 · 검사표 PDF 32개(8~9월은 판독 끝, 10월은 판독 대기).');
-    if (location.hash === '#/check') render(); else location.hash = '#/check';
-  }
+  var SRC_LABEL = { content: '검사표 내용', filename: '파일 이름(확인 필요)' };
+  var ID_LABEL = { ok: '식별됨', hint: '파일 이름으로만', unknown: '식별 안 됨' };
 
   /* ── pdf.js · PDF 바이트 ────────────────────── */
   // file:// 에서는 브라우저가 Worker 를 막으므로 worker 스크립트를 일반 스크립트로 먼저 넣어 화면 스레드에서 돌게 합니다(data10-03 과 같은 방식).
@@ -137,6 +128,7 @@
     return S.getPdf(f.id);
   }
   var docCache = {}, canvasCache = {};
+  function resetCaches() { docCache = {}; canvasCache = {}; }
   function openDoc(f) {
     if (docCache[f.id]) return docCache[f.id];
     docCache[f.id] = Promise.all([withPdfLib(), pdfBytes(f)]).then(function (x) {
@@ -163,13 +155,52 @@
   }
   /* AI 에 보낼 그림 — 가릴 영역을 흰색으로 덮은 JPEG */
   function maskedImage(f, n) {
-    return pageCanvas(f, n, 1400).then(function (src) {
+    return pageCanvas(f, n, 1600).then(function (src) {
       var c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
       var g = c.getContext('2d'); g.drawImage(src, 0, 0);
       g.fillStyle = '#fff';
       (db.masks || []).forEach(function (m) { g.fillRect(m.x * c.width, m.y * c.height, m.w * c.width, m.h * c.height); });
       return c;
     });
+  }
+  /* 글자 층 읽기 — 1쪽의 글자 조각을 자리(x·y)와 함께 꺼내 양식 칸으로 읽습니다. 글자 층이 없으면(스캔 그림) f.text = false */
+  function autoRead(f) {
+    return openDoc(f).then(function (pdf) {
+      return pdf.getPage(1).then(function (page) {
+        var vp = page.getViewport({ scale: 1 });
+        return page.getTextContent().then(function (tc) {
+          var r = L.parseSheetText(L.normTextItems(tc.items, vp.height));
+          f.pages = pdf.numPages;
+          if (r.ok && r.items.length) {
+            f.text = true;
+            if (!db.readings[f.id]) db.readings[f.id] = { meta: r.meta, items: r.items, hogis: r.hogis, problems: r.problems, auto: 'text', warnings: r.warnings, done: true, by: '글자 층 자동', at: nowText() };
+          } else f.text = r.reason === 'notext' ? false : 'partial';
+          return r;
+        });
+      });
+    }).catch(function () { f.text = null; return null; });
+  }
+  function autoReadAll(list) {
+    var n = { text: 0, image: 0 };
+    ui.busy = '검사표 PDF 의 글자 층을 읽는 중…'; render();
+    return list.reduce(function (p, f) { return p.then(function () { return autoRead(f).then(function () { if (f.text === true) n.text++; else n.image++; }); }); }, Promise.resolve())
+      .then(function () { ui.busy = ''; save(); render(); return n; });
+  }
+
+  /* ── 샘플 ───────────────────────────────── */
+  function loadSample() {
+    if ((db.ships.length || db.files.length) && !db.sample && !confirm('지금 자료를 지우고 가상 샘플을 불러올까요?')) return;
+    var d = L.emptyDb();
+    d.ships = SM.ships.map(function (s) { return Object.assign({}, s); });
+    d.shipFile = SM.shipFile;
+    d.files = SM.files.map(function (f) { return { id: L.fileId(f.name, f.size), name: f.name, size: f.size, at: '샘플', sample: true, hasPdf: true }; });
+    d.masks = SM.masks.map(function (m) { return Object.assign({}, m); });
+    d.refDate = SM.refDate;
+    d.sample = true;
+    db = d; ui.cur = ''; ui.aiText = ''; ui.lowConf = [];
+    S.clearPdf(); resetCaches(); save();
+    if (location.hash !== '#/ship') location.hash = '#/ship';
+    autoReadAll(db.files).then(function (n) { toast('가상 샘플 — 출하 ' + db.ships.length + '대 · 검사표 ' + db.files.length + '장(글자 층 ' + n.text + ' · 그림만 ' + n.image + ').'); });
   }
 
   /* ── 자료 넣기 ───────────────────────────── */
@@ -186,28 +217,28 @@
       fr.readAsArrayBuffer(file);
     });
   }
+  function fieldsOf(kind) { return kind === 'ship' ? L.SHIP_FIELDS : L.SPEC_FIELDS; }
   function pickSheet(sheets, fields) {
     var best = sheets[0], score = -1;
     sheets.forEach(function (s) { var d = L.detectColumns(s.aoa, fields); var sc = Object.keys(d.map).length - d.missing.length * 3; if (sc > score) { score = sc; best = s; } });
     return best;
   }
   function loadTable(kind, file) {
-    var fields = kind === 'plan' ? L.PLAN_FIELDS : L.SPEC_FIELDS;
     readXlsx(file).then(function (sheets) {
-      var sh = pickSheet(sheets, fields);
+      var sh = pickSheet(sheets, fieldsOf(kind));
       var p = { kind: kind, file: file.name, sheets: sheets, sheet: sh.name, override: {} };
       parsePending(p);
-      if (kind === 'plan') ui.pendPlan = p; else ui.pendSpec = p;
+      if (kind === 'ship') ui.pendShip = p; else ui.pendSpec = p;
       render();
     }, function (e) { toast(e.message, true); });
   }
   function parsePending(p) {
     var sh = p.sheets.filter(function (s) { return s.name === p.sheet; })[0];
-    p.result = p.kind === 'plan' ? L.parsePlan(sh.aoa, p.override) : L.parseSpec(sh.aoa, p.override);
-    p.aoa = sh.aoa;
+    p.result = p.kind === 'ship' ? L.parseShip(sh.aoa, p.override) : L.parseSpec(sh.aoa, p.override);
   }
+  function startFresh() { db = L.emptyDb(); db.cleared = true; S.clearPdf(); resetCaches(); }
   function pendingCard(p) {
-    var fields = p.kind === 'plan' ? L.PLAN_FIELDS : L.SPEC_FIELDS, det = p.result.det, hdr = det.header;
+    var fields = fieldsOf(p.kind), det = p.result.det, hdr = det.header;
     var sheetSel = h('select', { 'aria-label': '시트' }, p.sheets.map(function (s) { return h('option', { value: s.name, selected: s.name === p.sheet }, s.name); }));
     sheetSel.addEventListener('change', function () { p.sheet = sheetSel.value; p.override = {}; parsePending(p); render(); });
     var grid = h('div', { class: 'map-grid' });
@@ -218,58 +249,52 @@
       grid.appendChild(h('div', { class: 'map-row' + (f.req && det.map[f.id] == null ? ' missing' : '') }, h('span', { class: 'col' }, f.label, f.req ? h('span', { class: 'req' }, ' 필수') : null), sel));
     });
     var ok = !det.missing.length && p.result.rows.length;
-    var preview = p.kind === 'plan'
-      ? table(['예정일', '품번', '품명', '로트', '수량'], p.result.rows.slice(0, 6).map(function (r) { return [r.date || '(날짜 없음)', r.part, r.name, r.lot, r.qty == null ? '' : r.qty]; }))
-      : table(['품번', '검사 항목', '기준', '판정 방식'], p.result.rows.slice(0, 8).map(function (r) { return [r.part, r.item, L.specText(r), r.kind === 'okng' ? 'OK/NG' : '수치']; }));
+    var preview = p.kind === 'ship'
+      ? table(['출하일', '모델', '품번', '호기', '수량'], p.result.rows.slice(0, 8).map(function (r) { return [r.date || '(날짜 없음)', r.model, r.part, r.hogi, r.qty == null ? '' : r.qty]; }), { nw: [0, 3] })
+      : table(['품번', '검사 항목(또는 No)', '기준', '방식'], p.result.rows.slice(0, 8).map(function (r) { return [r.part, r.item, L.specText(r), r.kind === 'okng' ? '육안' : '수치']; }));
     return h('section', { class: 'card' },
-      h('h2', null, (p.kind === 'plan' ? '검사 예정 목록' : '스펙 기준표') + ' 확인 — ' + p.file),
-      h('div', { class: 'form-grid' }, fld('시트', sheetSel), h('p', { class: 'note span-all', style: 'margin:0' }, '머리행: ' + (det.headerRow + 1) + '번째 줄 · 읽은 줄 ' + p.result.rows.length + '개')),
+      h('h2', null, (p.kind === 'ship' ? '출하일정' : '스펙 덮어쓰기 표') + ' 확인 — ' + p.file),
+      h('div', { class: 'form-grid' }, fld('시트', sheetSel), h('p', { class: 'note span-all', style: 'margin:0' }, '머리행: ' + (det.headerRow + 1) + '번째 줄 · 읽은 ' + (p.kind === 'ship' ? '호기 ' : '줄 ') + p.result.rows.length + '개')),
       h('h3', { style: 'margin-top:14px' }, '열 연결 (자동으로 찾은 것 — 다르면 골라 주세요)'), grid,
       det.missing.length ? h('p', { class: 'alert warn' }, '필수 칸을 찾지 못했습니다: ' + det.missing.join(', ')) : null,
       p.result.warnings.length ? h('details', { class: 'warn-list' }, h('summary', null, '알림 ' + p.result.warnings.length + '건'), h('ul', null, p.result.warnings.slice(0, 60).map(function (w) { return h('li', null, (w.row ? w.row + '행: ' : '') + (w.msg || w)); }))) : null,
       h('h3', { style: 'margin-top:14px' }, '미리 보기'), preview,
       h('div', { class: 'btn-row', style: 'margin-top:12px' },
         h('button', { type: 'button', class: 'btn btn-primary', disabled: !ok, onclick: function () {
-          if (db.sample) { if (!confirm('지금은 가상 샘플입니다. 샘플을 모두 지우고 이 엑셀로 시작할까요?')) return; var keepP = ui.pendPlan, keepS = ui.pendSpec; db = L.emptyDb(); S.clearPdf(); docCache = {}; canvasCache = {}; ui.pendPlan = keepP; ui.pendSpec = keepS; }
-          if (p.kind === 'plan') { db.plan = p.result.rows; db.planFile = p.file; ui.pendPlan = null; }
-          else { db.specs = p.result.rows.map(function (r) { var o = Object.assign({}, r); delete o.error; return o; }); db.specFile = p.file; ui.pendSpec = null; }
+          if (db.sample) { if (!confirm('지금은 가상 샘플입니다. 샘플을 모두 지우고 이 엑셀로 시작할까요?')) return; var keepA = ui.pendShip, keepB = ui.pendSpec; startFresh(); ui.pendShip = keepA; ui.pendSpec = keepB; }
+          if (p.kind === 'ship') { db.ships = p.result.rows.map(function (r) { var o = Object.assign({}, r); delete o.row; return o; }); db.shipFile = p.file; ui.pendShip = null; }
+          else { db.overrides = p.result.rows.map(function (r) { var o = Object.assign({}, r); delete o.error; return o; }); db.overrideFile = p.file; ui.pendSpec = null; }
           save(); toast('반영했습니다.'); render();
         } }, '이 내용으로 바꾸기'),
-        h('button', { type: 'button', class: 'btn', onclick: function () { if (p.kind === 'plan') ui.pendPlan = null; else ui.pendSpec = null; render(); } }, '취소')));
+        h('button', { type: 'button', class: 'btn', onclick: function () { if (p.kind === 'ship') ui.pendShip = null; else ui.pendSpec = null; render(); } }, '취소')));
   }
   function addPdfs(list) {
-    var files = Array.prototype.slice.call(list || []).filter(function (f) { return /\.pdf$/i.test(f.name); });
-    var skipped = Array.prototype.slice.call(list || []).length - files.length;
+    var all = Array.prototype.slice.call(list || []), files = all.filter(function (f) { return /\.pdf$/i.test(f.name); });
     if (!files.length) { toast('PDF 파일이 없습니다.', true); return; }
-    if (db.sample) { if (!confirm('지금은 가상 샘플입니다. 샘플을 지우고 내 PDF 로 시작할까요? (예정 목록·기준표도 함께 지워집니다)')) return; db = L.emptyDb(); db.cleared = true; S.clearPdf(); docCache = {}; canvasCache = {}; }
-    var added = 0, dup = 0;
+    if (db.sample) { if (!confirm('지금은 가상 샘플입니다. 샘플을 지우고 내 PDF 로 시작할까요? (출하일정도 함께 지워집니다)')) return; startFresh(); }
+    var added = [], dup = 0;
     var jobs = files.map(function (f) {
       var id = L.fileId(f.name, f.size);
       if (fileById(id)) { dup++; return Promise.resolve(); }
       return f.arrayBuffer().then(function (buf) {
         return S.putPdf(id, new Uint8Array(buf)).then(function (stored) {
-          db.files.push({ id: id, name: f.name, size: f.size, at: nowText(), hasPdf: true, stored: stored });
-          added++;
+          var rec = { id: id, name: f.name, size: f.size, at: nowText(), hasPdf: true, stored: stored };
+          db.files.push(rec); added.push(rec);
         });
       });
     });
     Promise.all(jobs).then(function () {
       db.files.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
-      save(); render();
-      toast('PDF ' + added + '개를 넣었습니다' + (dup ? ' · 이미 있는 ' + dup + '개는 건너뜀' : '') + (skipped ? ' · PDF 아닌 파일 ' + skipped + '개 건너뜀' : '') + '.');
-    }, function (e) { toast('PDF 를 넣지 못했습니다: ' + e.message, true); });
+      save();
+      return autoReadAll(added);
+    }).then(function (n) {
+      toast('PDF ' + added.length + '개를 넣었습니다 — 글자 층에서 읽음 ' + n.text + ' · 그림만(사람 · AI 판독) ' + n.image + (dup ? ' · 이미 있는 ' + dup + '개는 건너뜀' : '') + (all.length - files.length ? ' · PDF 아닌 파일 ' + (all.length - files.length) + '개 건너뜀' : '') + '.');
+    }, function (e) { ui.busy = ''; toast('PDF 를 넣지 못했습니다: ' + e.message, true); render(); });
   }
-  function addNameList(text) {
-    var names = String(text || '').split(/\r?\n/).map(function (s) { return s.replace(/^.*[\\/]/, '').trim(); }).filter(function (s) { return /\.pdf$/i.test(s); });
-    if (!names.length) { toast('「.pdf」 로 끝나는 이름이 없습니다.', true); return; }
-    if (db.sample) { if (!confirm('지금은 가상 샘플입니다. 샘플을 지우고 이 목록으로 시작할까요?')) return; db = L.emptyDb(); db.cleared = true; S.clearPdf(); docCache = {}; canvasCache = {}; }
-    var n = 0;
-    names.forEach(function (nm) { var id = L.fileId(nm, 0); if (!fileById(id) && !db.files.some(function (f) { return f.name === nm; })) { db.files.push({ id: id, name: nm, size: 0, at: nowText(), hasPdf: false }); n++; } });
-    save(); render(); toast('파일 이름 ' + n + '개를 넣었습니다(PDF 내용은 없음 — 업로드 점검만 됩니다).');
-  }
+  function kindLabel(f) { return f.text === true ? '글자 층' : f.text === false ? '그림만(스캔)' : f.text === 'partial' ? '글자 층(양식 다름)' : '확인 전'; }
   function pageImport() {
-    var c = rec().counts;
-    var planIn = h('input', { type: 'file', accept: '.xlsx,.xls,.csv' }); planIn.addEventListener('change', function () { if (planIn.files[0]) loadTable('plan', planIn.files[0]); planIn.value = ''; });
+    var an = analysis(), c = an.counts;
+    var shipIn = h('input', { type: 'file', accept: '.xlsx,.xls,.csv' }); shipIn.addEventListener('change', function () { if (shipIn.files[0]) loadTable('ship', shipIn.files[0]); shipIn.value = ''; });
     var specIn = h('input', { type: 'file', accept: '.xlsx,.xls,.csv' }); specIn.addEventListener('change', function () { if (specIn.files[0]) loadTable('spec', specIn.files[0]); specIn.value = ''; });
     var pdfIn = h('input', { type: 'file', accept: '.pdf,application/pdf', multiple: true }); pdfIn.addEventListener('change', function () { addPdfs(pdfIn.files); pdfIn.value = ''; });
     var dirIn = h('input', { type: 'file', webkitdirectory: true, multiple: true }); dirIn.addEventListener('change', function () { addPdfs(dirIn.files); dirIn.value = ''; });
@@ -277,167 +302,154 @@
     drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('over'); });
     drop.addEventListener('dragleave', function () { drop.classList.remove('over'); });
     drop.addEventListener('drop', function (e) { e.preventDefault(); drop.classList.remove('over'); addPdfs(e.dataTransfer.files); });
-    var names = h('textarea', { rows: 4, placeholder: 'QP-1001_A2608-01_20260803.pdf\nQP-2040_A2608-02_20260804.pdf\n…', 'aria-label': '파일 이름 목록' });
     function done(ok, text) { return ok ? h('span', { class: 'done' }, text) : null; }
+    var idOf = {};
+    an.ids.forEach(function (i) { idOf[i.file.id] = i; });
     return [
-      pageHead('자료 넣기', '검사 예정 목록 · 스펙 기준표 · 검사표 PDF', '세 가지를 넣으면 업로드 누락을 찾고(①), 검사표를 보며 값을 옮겨(②), 합불을 판정합니다(③). 파일은 이 브라우저 안에서만 읽습니다.',
+      pageHead('자료 넣기', '출하일정 · 검사표 PDF', '출하일정과 공유폴더의 검사표를 넣으면, 검사표 내용으로 모델 · 품번 · 호기를 찾아 출하 예정 호기와 짝짓고(①) 합불을 판정합니다(③). 파일은 이 브라우저 안에서만 읽습니다.',
         h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: loadSample }, '샘플로 시작'))),
       h('div', { class: 'steps-row', style: 'margin-bottom:20px' },
-        h('section', { class: 'step-card' }, h('h3', null, '1. 검사 예정 목록', done(db.plan.length, db.plan.length + '로트')),
-          h('p', { class: 'note' }, '생산·출하 계획 엑셀에서 「언제 · 어떤 품번 · 어떤 로트를 검사해야 하는지」를 읽습니다. 열: 예정일(생산일) · 품번 · 로트(있으면) · 품명 · 수량.'),
-          db.planFile ? h('p', { class: 'note' }, '지금: ' + db.planFile) : null,
-          h('label', { class: 'btn' }, planIn, '엑셀 고르기')),
-        h('section', { class: 'step-card' }, h('h3', null, '2. 스펙 기준표', done(db.specs.length, db.specs.length + '항목')),
-          h('p', { class: 'note' }, '품번별 검사 항목과 하한 · 상한(또는 기준값 ± 공차) · 단위. 외관처럼 OK/NG 로 보는 항목은 판정 방식을 「OK/NG」로 적어 주세요. ⑤ 화면에서 직접 고칠 수도 있습니다.'),
-          db.specFile ? h('p', { class: 'note' }, '지금: ' + db.specFile) : null,
-          h('label', { class: 'btn' }, specIn, '엑셀 고르기')),
-        h('section', { class: 'step-card' }, h('h3', null, '3. 검사표 PDF', done(db.files.length, db.files.length + '개')),
-          h('p', { class: 'note' }, '공유폴더의 검사표 PDF 를 여러 개(또는 폴더째) 넣습니다. 파일 이름에서 품번 · 로트 · 날짜를 읽습니다(규칙: ' + settings().nameRule + ' — ① 화면이나 설정에서 바꿈).'),
-          h('a', { class: 'btn', href: '#/check' }, '① 업로드 점검으로'))),
-      ui.pendPlan ? pendingCard(ui.pendPlan) : null,
+        h('section', { class: 'step-card' }, h('h3', null, '1. 출하일정 엑셀', done(db.ships.length, db.ships.length + '대')),
+          h('p', { class: 'note' }, '「언제 · 어떤 모델/품번 · 몇 호기를 내보내는지」를 읽습니다. 열: 출하일 · 모델 · 품번 · 호기 · 수량(이름이 조금 달라도 찾고, 못 찾으면 골라 연결). 「314498~314500」 처럼 적힌 호기는 펼칩니다.'),
+          db.shipFile ? h('p', { class: 'note' }, '지금: ' + db.shipFile) : null,
+          h('label', { class: 'btn' }, shipIn, '엑셀 고르기')),
+        h('section', { class: 'step-card' }, h('h3', null, '2. 검사표 PDF', done(db.files.length, db.files.length + '장')),
+          h('p', { class: 'note' }, '파일 이름은 따지지 않습니다. 글자 층이 있는 PDF 는 칸 자리로 바로 읽고, 스캔 그림은 ② 판독에서 그림을 보며 옮기거나 AI 로 읽습니다.'),
+          h('a', { class: 'btn', href: '#/ship' }, '① 출하 대조로')),
+        h('section', { class: 'step-card' }, h('h3', null, '3. 스펙 덮어쓰기 표 (선택)', done(db.overrides.length, db.overrides.length + '줄')),
+          h('p', { class: 'note' }, '규격은 검사표의 「420±1」 같은 글자에서 바로 읽습니다. 검사표 글자와 다른 기준을 쓰고 싶을 때만 품번 · 검사 항목(또는 No) · 하한 · 상한 표를 넣습니다.'),
+          db.overrideFile ? h('p', { class: 'note' }, '지금: ' + db.overrideFile) : null,
+          h('label', { class: 'btn' }, specIn, '엑셀 고르기'))),
+      ui.pendShip ? pendingCard(ui.pendShip) : null,
       ui.pendSpec ? pendingCard(ui.pendSpec) : null,
       h('section', { class: 'card' }, h('h2', null, '검사표 PDF 넣기'), drop,
-        h('details', null, h('summary', null, 'PDF 없이 「파일 이름 목록」만 넣기 (업로드 점검만)'),
-          h('p', { class: 'note' }, '공유폴더가 커서 PDF 를 다 옮기기 어려우면, 폴더의 파일 이름만 한 줄에 하나씩 붙여 넣어도 업로드 누락 · 중복 · 이름 어긋남은 찾을 수 있습니다. (윈도 탐색기: 파일을 모두 고른 뒤 Shift + 오른쪽 단추 → 「경로로 복사」)'),
-          names, h('div', { class: 'btn-row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn', onclick: function () { addNameList(names.value); } }, '이름 목록 넣기'))),
-        db.files.length ? h('details', { style: 'margin-top:8px' }, h('summary', null, '넣은 파일 ' + db.files.length + '개'),
-          table(['파일', '크기', 'PDF', '넣은 때', ''], db.files.map(function (f) {
-            return [f.name, f.size ? Math.round(f.size / 1024) + 'KB' : '-', f.hasPdf ? '있음' : '이름만', f.at,
+        db.files.length ? h('details', { style: 'margin-top:8px', open: db.files.length <= 12 }, h('summary', null, '넣은 파일 ' + db.files.length + '개'),
+          table(['파일', '종류', '식별', '모델 · 품번 · 호기', ''], db.files.map(function (f) {
+            var i = idOf[f.id] || {};
+            return [f.name, kindLabel(f), st(i.status === 'ok' ? 'pass' : i.status === 'hint' ? 'hold' : 'wait', ID_LABEL[i.status] || '-'),
+              [i.meta && (i.meta.part || i.meta.model), (i.hogis || []).join(', ')].filter(Boolean).join(' · ') || '-',
               h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { db.files = db.files.filter(function (x) { return x !== f; }); delete db.readings[f.id]; S.delPdf(f.id); save(); render(); } }, '빼기')];
-          }), { num: [0, 1, 0, 0, 0] })) : null),
-      db.plan.length || db.files.length ? h('section', { class: 'card' }, h('h2', null, '지금 상태'),
-        h('p', null, '예정 ' + c.plan + '로트 · PDF ' + c.files + '개 → 합격 ' + c.pass + ' · 불합격 ' + c.fail + ' · 보류 ' + c.hold + ' · 판독 대기 ' + c.wait + ' · 업로드 누락 ' + c.missing),
-        h('div', { class: 'btn-row' }, h('a', { class: 'btn btn-primary', href: '#/check' }, '① 업로드 점검'), h('a', { class: 'btn', href: '#/read' }, '② 판독'), h('a', { class: 'btn', href: '#/result' }, '③ 합불 결과'))) : null
+          }))) : null),
+      db.ships.length || db.files.length ? h('section', { class: 'card' }, h('h2', null, '지금 상태'),
+        h('p', null, '출하 ' + c.ships + '대 → 합격 ' + c.pass + ' · 불합격 ' + c.fail + ' · 미판정 ' + c.undecided + ' · 검사표 없음 ' + c.none + ' · 식별 필요 파일 ' + (c.unknown + c.hint)),
+        h('div', { class: 'btn-row' }, h('a', { class: 'btn btn-primary', href: '#/ship' }, '① 출하 대조'), h('a', { class: 'btn', href: '#/read' }, '② 판독'), h('a', { class: 'btn', href: '#/result' }, '③ 검사 결과'))) : null
     ];
   }
 
-  /* ── ① 업로드 점검 ───────────────────────── */
-  function ruleCard(compact) {
-    var s = settings();
-    var rule = h('input', { value: s.nameRule, spellcheck: 'false', 'aria-label': '파일 이름 규칙' });
-    var by = h('select', { 'aria-label': '짝 짓는 기준' }, [['lot', '로트로 짝 짓기'], ['partDate', '품번 + 날짜로 짝 짓기(로트가 없을 때)']].map(function (o) { return h('option', { value: o[0], selected: s.matchBy === o[0] }, o[1]); }));
-    var probs = L.compileRule(rule.value).problems;
-    function apply() {
-      var pr = L.compileRule(rule.value).problems;
-      if (pr.length) { toast(pr[0], true); return; }
-      db.settings = L.cleanSettings(Object.assign({}, db.settings, { nameRule: rule.value, matchBy: by.value })); save(); render(); toast('규칙을 바꿨습니다.');
-    }
-    var ex = db.files.slice(0, 3).map(function (f) {
-      var p = L.parseFileName(f.name, s.nameRule);
-      return h('li', null, h('span', { class: 'mono' }, f.name), ' → ', p.ok ? '품번 ' + (p.part || '-') + ' · 로트 ' + (p.lot || '-') + ' · 날짜 ' + (p.date || '-') : h('span', { class: 'st fail' }, '규칙과 다름'));
-    });
-    return h('section', { class: 'card' }, h('h2', null, '파일 이름 규칙'),
-      h('div', { class: 'form-grid' },
-        fld('규칙', rule, '{품번} {로트} {날짜} {기타} 와 구분 글자(_ - 띄어쓰기)로 적습니다. 날짜는 20260907 · 2026-09-07 · 260907 모두 읽습니다.'),
-        fld('짝 짓는 기준', by),
-        h('div', { class: 'btn-row', style: 'align-self:end' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: apply }, '규칙 적용'))),
-      probs.length ? h('p', { class: 'alert warn' }, probs.join(' ')) : null,
-      compact || !ex.length ? null : h('ul', { class: 'note', style: 'margin:10px 0 0' }, ex));
+  /* ── ① 출하 대조 ─────────────────────────── */
+  function shipCells(r, extra) {
+    var u = r.unit;
+    return [r.ship.date || '-', ddayCell(r.days), r.ship.model || '', r.ship.part || '', h('b', null, r.ship.hogi)].concat(extra || [])
+      .concat([u ? u.file.name : '-', u && u.file.hasPdf !== false ? readLink(u.fileId, r.status === 'wait' ? '판독' : '보기') : '']);
   }
-  function statusRows(r) {
-    return r.rows.map(function (x) {
-      var files = x.files.map(function (f) { return f.file.name; }).join('\n');
-      return { cls: x.status === 'fail' ? 'row-fail' : x.status === 'missing' ? 'row-missing' : null,
-        cells: [x.plan.date || '-', x.plan.part, x.plan.name || '', x.plan.lot || '-', h('span', { style: 'white-space:pre-line' }, files || '-'), st(x.status),
-          x.notes.length ? x.notes.join(' · ') : '',
-          x.file && x.file.hasPdf !== false ? h('a', { class: 'btn btn-sm', href: '#/read', onclick: function () { ui.cur = x.file.id; ui.page = 1; } }, x.status === 'wait' ? '판독' : '보기') : ''] };
-    });
+  function failText(j) { return j.fails.map(function (x) { return 'No ' + x.key + ' ' + x.raw; }).join(', '); }
+  function holdText(r) {
+    if (r.status === 'wait') return r.unit.idStatus === 'hint' ? '판독 대기 — 파일 이름으로만 식별' : '판독 대기';
+    var j = r.unit.judge, t = [];
+    if (j.blanks.length) t.push('빈 칸 ' + j.blanks.map(function (x) { return x.key; }).join(', '));
+    if (j.unreads.length) t.push('확인 필요 ' + j.unreads.map(function (x) { return x.key + '(' + x.msg + ')'; }).join(', '));
+    if (j.msg) t.push(j.msg);
+    return t.join(' · ');
   }
-  function pageCheck() {
-    var head0 = pageHead('①', '업로드 점검', '검사 예정 목록과 공유폴더 PDF 를 짝지어, 올라오지 않은 검사표 · 두 번 올린 것 · 이름 규칙이 다른 것 · 예정에 없는 파일을 찾습니다.');
-    if (!db.plan.length && !db.files.length) return [head0, emptyNotice()];
-    var r = rec(), c = r.counts;
-    var filters = [['all', '전체 ' + c.plan], ['missing', '업로드 누락 ' + c.missing], ['wait', '판독 대기 ' + c.wait], ['dup', '중복 ' + c.dupes], ['note', '알림 있음']];
-    var rows = r.rows.filter(function (x) {
-      if (ui.checkFilter === 'all') return true;
-      if (ui.checkFilter === 'dup') return x.files.length > 1;
-      if (ui.checkFilter === 'note') return x.notes.length > 0;
-      return x.status === ui.checkFilter;
-    });
-    var rr = { rows: rows };
+  function pageShip() {
+    var head0 = pageHead('①', '출하 대조 — 검사표 없음 · 불합격 · 미판정');
+    if (!db.ships.length && !db.files.length) return [head0, emptyNotice()];
+    var an = analysis(), c = an.counts;
+    var none = L.shipList(an, ['none']), fail = L.shipList(an, ['fail']), und = L.shipList(an, ['wait', 'hold']);
+    var idNeed = an.ids.filter(function (i) { return i.status !== 'ok'; });
+    var dIn = h('input', { type: 'date', value: refDate(), 'aria-label': '기준일' });
+    dIn.addEventListener('change', function () { db.refDate = L.toDate(dIn.value) || ''; save(); render(); });
+    var withU = ['출하일', '남은 날', '모델', '품번', '호기'];
     return [
-      head0,
-      !db.plan.length ? h('p', { class: 'alert warn' }, '검사 예정 목록이 없어 「업로드 누락」을 셀 수 없습니다. 자료 넣기에서 예정 목록 엑셀을 넣어 주세요.') : null,
+      pageHead('①', '출하 대조 — 검사표 없음 · 불합격 · 미판정', '출하일정의 호기마다 검사 기록을 품번 + 호기로(품번이 없으면 모델 + 호기로) 찾아 짝짓습니다. 출하일이 가까운 순서입니다.',
+        h('div', { class: 'ref-date' }, fld('기준일(남은 날 계산)', dIn), h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { db.refDate = ''; save(); render(); } }, '오늘로'))),
+      ui.busy ? h('p', { class: 'alert info' }, ui.busy) : null,
+      !db.ships.length ? h('p', { class: 'alert warn' }, '출하일정이 없어 「검사표 없음」을 셀 수 없습니다. 자료 넣기에서 출하일정 엑셀을 넣어 주세요.') : null,
       h('div', { class: 'tiles' },
-        tile('검사 예정', c.plan + '로트', db.planFile || ''),
-        tile('업로드 누락', c.missing + '로트', '예정인데 PDF 가 없음', c.missing ? 'over' : 'ok'),
-        tile('중복 · 이름 어긋남', c.dupes + ' · ' + c.badNames, '같은 로트 여러 개 · 규칙과 다른 이름'),
-        tile('예정에 없는 파일', c.extra + '개', '예정 목록과 짝이 없음')),
-      ruleCard(),
-      h('section', { class: 'card' }, h('h2', null, '예정 로트별 상태'),
-        h('div', { class: 'tabs', role: 'group', 'aria-label': '보기' }, filters.map(function (f) {
-          return h('button', { type: 'button', 'aria-pressed': ui.checkFilter === f[0] ? 'true' : 'false', onclick: function () { ui.checkFilter = f[0]; render(); } }, f[1]);
-        })),
-        rows.length ? table(['예정일', '품번', '품명', '로트', '파일', '상태', '알림', ''], statusRows(rr), { nw: [0, 1, 3] }) : h('p', { class: 'note' }, '해당하는 로트가 없습니다.')),
-      r.extra.length ? h('section', { class: 'card' }, h('h2', null, '예정에 없는 파일 ' + r.extra.length + '개'),
-        h('p', { class: 'note' }, '파일 이름으로 예정 로트를 찾지 못했습니다. 스캔 기본 이름(「스캔_…」)처럼 이름에 로트가 없으면 ② 판독 화면에서 검사표의 로트를 적어 주면 짝이 맞습니다. 다른 기간의 로트일 수도 있습니다.'),
-        table(['파일', '이름에서 읽은 것', ''], r.extra.map(function (x) {
-          var p = x.parsed;
-          return [x.file.name, p.ok ? '품번 ' + (p.part || '-') + ' · 로트 ' + (p.lot || '-') + ' · ' + (p.date || '-') : h('span', { class: 'st fail' }, '이름 규칙과 다름'),
-            x.file.hasPdf !== false ? h('a', { class: 'btn btn-sm', href: '#/read', onclick: function () { ui.cur = x.file.id; ui.page = 1; } }, '판독') : ''];
-        }))) : null,
-      r.badNames.length ? h('section', { class: 'card' }, h('h2', null, '이름 규칙과 다른 파일 ' + r.badNames.length + '개'),
-        table(['파일', '짝지은 로트'], r.badNames.map(function (b) { return [b.file.name, b.matched || '(못 찾음)']; }))) : null
+        tile('출하 예정', c.ships + '대', db.shipFile || ''),
+        tile('검사표 없음', c.none + '대', '출하 예정인데 짝지은 검사표가 없음', c.none ? 'over' : 'ok'),
+        tile('불합격', c.fail + '대', '한 칸이라도 공차 밖 · 육안 NG', c.fail ? 'over' : 'ok'),
+        tile('미판정', c.undecided + '대', '판독 대기 ' + c.wait + ' · 보류 ' + c.hold)),
+      h('section', { class: 'card' }, h('h2', null, '출하 예정인데 검사표 없음 (' + none.length + ')'),
+        none.length ? table(withU.concat(['수량']), none.map(function (r) { return { cls: 'row-missing', cells: [r.ship.date || '-', ddayCell(r.days), r.ship.model || '', r.ship.part || '', h('b', null, r.ship.hogi), r.ship.qty == null ? '' : r.ship.qty] }; }), { nw: [0, 1, 4] })
+          : h('p', { class: 'note' }, '출하 예정 호기마다 검사표가 있습니다.'),
+        none.length && idNeed.length ? h('p', { class: 'note', style: 'margin-top:8px' }, '아직 식별하지 못한 검사표가 ' + idNeed.length + '장 있습니다(아래). 그 검사표의 호기를 적으면 이 목록에서 빠질 수 있습니다.') : null),
+      h('section', { class: 'card' }, h('h2', null, '불합격 (' + fail.length + ')'),
+        fail.length ? table(withU.concat(['벗어난 칸', '검사표', '']), fail.map(function (r) { return { cls: 'row-fail', cells: shipCells(r, [failText(r.unit.judge)]) }; }), { nw: [0, 1, 4] })
+          : h('p', { class: 'note' }, '불합격인 출하 예정 호기가 없습니다.')),
+      h('section', { class: 'card' }, h('h2', null, '미판정 (' + und.length + ')'),
+        und.length ? table(withU.concat(['상태', '내용', '검사표', '']), und.map(function (r) {
+          return shipCells(r, [st(r.status), [holdText(r), r.notes.length ? h('div', { class: 'note' }, r.notes.join(' · ')) : null]]);
+        }), { nw: [0, 1, 4] }) : h('p', { class: 'note' }, '판독 대기 · 보류인 출하 예정 호기가 없습니다.')),
+      h('section', { class: 'card' }, h('h2', null, '식별이 필요한 검사표 (' + idNeed.length + ')'),
+        h('p', { class: 'note' }, '파일 이름에 규칙이 없어 모델 · 품번 · 호기는 검사표 내용에서 찾습니다. 그림만 있는 스캔은 ② 판독에서 머리 칸과 호기를 적어 주세요. 「파일 이름으로만」 은 이름에서 짐작한 것이라 검사표와 대조가 필요합니다.'),
+        idNeed.length ? table(['파일', '종류', '상태', '짐작한 것', '모자란 것', ''], idNeed.map(function (i) {
+          var g = [i.meta.model, i.meta.part, i.hogis.join(', ')].filter(Boolean).join(' · ');
+          return [i.file.name, kindLabel(i.file), st(i.status === 'hint' ? 'hold' : 'wait', ID_LABEL[i.status]), g || '-', i.missing.join(', ') || (i.status === 'hint' ? '검사표로 확인' : ''), i.file.hasPdf !== false ? readLink(i.file.id, '판독 · 태그') : ''];
+        })) : h('p', { class: 'note' }, '모든 검사표의 모델/품번 · 호기를 찾았습니다.')),
+      an.extra.length ? h('section', { class: 'card' }, h('h2', null, '출하일정에 없는 검사 (' + an.extra.length + ')'),
+        h('p', { class: 'note' }, '검사표는 있으나 출하일정에 같은 품번(모델) · 호기가 없습니다. 출하일정 기간 밖이거나 호기를 잘못 적었을 수 있습니다.'),
+        table(['작성일', '모델', '품번', '호기', '판정', '검사표', ''], an.extra.map(function (u) { return [u.meta.date || '-', u.meta.model || '', u.meta.part || '', u.hogi, st(u.judge.verdict), u.file.name, readLink(u.fileId, '보기')]; }), { nw: [0, 3] })) : null,
+      db.ships.length ? h('details', { class: 'block' }, h('summary', null, '출하일정 전체 ' + an.rows.length + '대'),
+        table(withU.concat(['상태', '알림', '검사표', '']), an.rows.slice().sort(function (a, b) { return (a.ship.date || '') < (b.ship.date || '') ? -1 : 1; }).map(function (r) {
+          return { cls: r.status === 'fail' ? 'row-fail' : r.status === 'none' ? 'row-missing' : null, cells: shipCells(r, [st(r.status), r.notes.join(' · ')]) };
+        }), { nw: [0, 1, 4] })) : null
     ];
   }
 
   /* ── ② 판독 ─────────────────────────────── */
-  function fileStatus(r) {
-    var map = {};
-    r.rows.forEach(function (x) { x.files.forEach(function (f) { map[f.file.id] = { row: x, main: x.file && x.file.id === f.file.id }; }); });
-    return function (f) {
-      var m = map[f.id], rd = db.readings[f.id];
-      var done = L.isDone(rd);
-      var part = (rd && rd.part) || (m && m.row.plan.part) || L.parseFileName(f.name, settings().nameRule).part;
-      var verdict = done ? L.judgeLot(L.specsFor(db.specs, part), rd.values, db.settings).verdict : 'wait';
-      return { row: m ? m.row : null, extra: !m, dupOf: m && !m.main, part: part, verdict: verdict, done: done };
-    };
+  function idInfoMap(an) { var m = {}; an.ids.forEach(function (i) { m[i.file.id] = i; }); return m; }
+  function fileVerdict(an, fid) {
+    var us = an.units.filter(function (u) { return u.fileId === fid; });
+    if (!us.length || !us[0].done) return 'wait';
+    if (us.some(function (u) { return u.judge.verdict === 'fail'; })) return 'fail';
+    if (us.some(function (u) { return u.judge.verdict === 'hold'; })) return 'hold';
+    return 'pass';
   }
   function pageRead() {
     var head0 = pageHead('②', '판독 — 검사표 보며 값 옮기기');
     var withPdf = db.files.filter(function (f) { return f.hasPdf !== false; });
-    if (!withPdf.length) return [head0, emptyNotice(db.files.length ? '넣은 것이 파일 이름뿐이라 열어 볼 PDF 가 없습니다.' : '아직 넣은 검사표 PDF 가 없습니다.')];
-    var r = rec(), fs = fileStatus(r);
+    if (!withPdf.length) return [head0, emptyNotice('아직 넣은 검사표 PDF 가 없습니다.')];
+    var an = analysis(), ids = idInfoMap(an);
+    function todo(f) { var i = ids[f.id], v = fileVerdict(an, f.id); return v === 'wait' || v === 'hold' || (i && i.status !== 'ok'); }
     var list = withPdf.filter(function (f) {
-      var s = fs(f);
-      if (ui.fileFilter === 'todo') return !s.done || s.verdict === 'hold';
-      if (ui.fileFilter === 'fail') return s.done && s.verdict === 'fail';
+      if (ui.fileFilter === 'todo') return todo(f);
+      if (ui.fileFilter === 'fail') return fileVerdict(an, f.id) === 'fail';
       return true;
     });
-    // 판독 대기를 앞에, 보류(빈 칸 · 못 읽음)를 뒤에
-    list = list.map(function (x, i) { return [x, fs(x).done ? 1 : 0, i]; }).sort(function (a, b) { return a[1] - b[1] || a[2] - b[2]; }).map(function (x) { return x[0]; });
+    list = list.map(function (x, i) { return [x, fileVerdict(an, x.id) === 'wait' ? 0 : 1, i]; }).sort(function (a, b) { return a[1] - b[1] || a[2] - b[2]; }).map(function (x) { return x[0]; });
     if (!ui.cur || !fileById(ui.cur)) ui.cur = (list[0] || withPdf[0]).id;
-    var f = fileById(ui.cur), s = fs(f);
+    var f = fileById(ui.cur);
     var idx = list.indexOf(f);
-    function go(d) { var arr = list.length ? list : withPdf, i = arr.indexOf(f); var n = arr[(i + d + arr.length) % arr.length]; ui.cur = n.id; ui.page = 1; ui.aiParsed = null; ui.aiText = ''; ui.lowConf = []; render(); }
+    function go(d) { var arr = list.length ? list : withPdf, i = arr.indexOf(f); var n = arr[(i + d + arr.length) % arr.length]; ui.cur = n.id; ui.page = 1; ui.aiText = ''; ui.lowConf = []; render(); }
     var fileSel = h('select', { 'aria-label': '검사표 파일' }, (idx < 0 ? [f].concat(list) : list).map(function (x) {
-      var t = fs(x);
-      return h('option', { value: x.id, selected: x.id === f.id }, (t.done ? '[' + L.VERDICT_LABEL[t.verdict] + '] ' : '[판독 대기] ') + x.name);
+      var v = fileVerdict(an, x.id), i = ids[x.id];
+      return h('option', { value: x.id, selected: x.id === f.id }, '[' + L.VERDICT_LABEL[v] + (i && i.status !== 'ok' ? ' · ' + ID_LABEL[i.status] : '') + '] ' + x.name);
     }));
-    fileSel.addEventListener('change', function () { ui.cur = fileSel.value; ui.page = 1; ui.aiParsed = null; ui.aiText = ''; ui.lowConf = []; render(); });
-    var filt = h('div', { class: 'tabs', role: 'group', 'aria-label': '파일 거르기', style: 'margin:0' }, [['todo', '판독 대기 · 보류'], ['fail', '불합격'], ['all', '전체 ' + withPdf.length]].map(function (x) {
+    fileSel.addEventListener('change', function () { ui.cur = fileSel.value; ui.page = 1; ui.aiText = ''; ui.lowConf = []; render(); });
+    var filt = h('div', { class: 'tabs', role: 'group', 'aria-label': '파일 거르기', style: 'margin:0' }, [['todo', '할 일(대기 · 보류 · 식별)'], ['fail', '불합격'], ['all', '전체 ' + withPdf.length]].map(function (x) {
       return h('button', { type: 'button', 'aria-pressed': ui.fileFilter === x[0] ? 'true' : 'false', onclick: function () { ui.fileFilter = x[0]; ui.cur = ''; render(); } }, x[1]);
     }));
     return [
-      pageHead('②', '판독 — 검사표 보며 값 옮기기', '왼쪽 검사표를 보며 오른쪽 칸에 값을 적으면 바로 합불이 나옵니다. 손글씨는 이 도구가 직접 읽지 못하므로, 사람이 옮기거나 AI 에 그림을 보내 읽힌 뒤(반자동) 사람이 확인합니다.'),
+      pageHead('②', '판독 — 검사표 보며 값 옮기기', '글자 층이 있는 검사표는 이미 읽어 두었고, 스캔 그림은 왼쪽을 보며 오른쪽 칸에 적습니다(호기 열 × 항목 줄). 적는 즉시 호기마다 합불이 나옵니다.'),
+      ui.busy ? h('p', { class: 'alert info' }, ui.busy) : null,
       h('div', { class: 'read-bar' }, filt),
       h('div', { class: 'read-bar' },
         h('button', { type: 'button', class: 'btn', onclick: function () { go(-1); } }, '이전'),
         fileSel,
         h('button', { type: 'button', class: 'btn', onclick: function () { go(1); } }, '다음'),
-        list.length ? h('span', { class: 'note' }, (idx >= 0 ? (idx + 1) + ' / ' : '') + list.length + '개') : h('span', { class: 'note' }, '거른 목록이 비었습니다')),
-      h('div', { class: 'read-grid' }, viewerCard(f), readForm(f, s))
+        list.length ? h('span', { class: 'note' }, (idx >= 0 ? (idx + 1) + ' / ' : '') + list.length + '장') : h('span', { class: 'note' }, '거른 목록이 비었습니다')),
+      h('div', { class: 'read-grid' }, viewerCard(f), readForm(f, ids[f.id], an))
     ];
   }
   function viewerCard(f) {
     var box = h('div', { class: 'viewer' + (ui.zoom === 'big' ? ' big' : '') }, h('div', { class: 'viewer-msg' }, '검사표를 그리는 중…'));
     var pagesNote = h('span', { class: 'note' });
-    // 그릴 폭(픽셀) — 화면에 보일 폭 × 화면 배율. 넓은 화면에서는 오른쪽 입력 칸(380px)을 뺍니다
-    var avail = Math.max(300, (main.clientWidth || 900) - 70 - (window.innerWidth > 1100 ? 396 : 0));
-    var w = Math.round((ui.zoom === 'big' ? 1400 : avail) * Math.min(window.devicePixelRatio || 1, 2));
+    var avail = Math.max(300, (main.clientWidth || 900) - 70 - (window.innerWidth >= 1360 ? 536 : 0));
+    var w = Math.round((ui.zoom === 'big' ? 1800 : avail) * Math.min(window.devicePixelRatio || 1, 2));
     pageCanvas(f, ui.page, w).then(function (c) {
       box.innerHTML = '';
-      var pw = h('div', { class: 'page-wrap', style: ui.zoom === 'big' ? 'width:1400px' : '' });
+      var pw = h('div', { class: 'page-wrap', style: ui.zoom === 'big' ? 'width:1800px' : '' });
       pw.appendChild(c);
       pw.appendChild(maskLayer());
       box.appendChild(pw);
@@ -453,11 +465,11 @@
     });
     return h('section', { class: 'card', style: 'padding:14px' },
       h('div', { class: 'btn-row', style: 'margin-bottom:10px;align-items:center' },
-        h('strong', { style: 'margin-right:auto;overflow-wrap:anywhere' }, f.name),
+        h('strong', { style: 'margin-right:auto;overflow-wrap:anywhere' }, f.name, ' ', h('span', { class: 'tag' }, kindLabel(f))),
         pagesNote,
         h('button', { type: 'button', class: 'btn btn-sm', 'aria-pressed': ui.zoom === 'big' ? 'true' : 'false', onclick: function () { ui.zoom = ui.zoom === 'big' ? 'fit' : 'big'; render(); } }, ui.zoom === 'big' ? '폭 맞춤' : '크게 보기'),
         h('button', { type: 'button', class: 'btn btn-sm', 'aria-pressed': ui.drawMask ? 'true' : 'false', onclick: function () { ui.drawMask = !ui.drawMask; render(); } }, ui.drawMask ? '가릴 영역 그리기 끝' : '가릴 영역 그리기')),
-      ui.drawMask ? h('p', { class: 'alert info' }, '검사표 위를 끌어 네모를 그리면, AI 에 보낼 그림에서 그 자리를 흰색으로 덮습니다(검사자 이름 · 서명 칸 등). 모든 검사표에 같은 자리로 적용됩니다.') : null,
+      ui.drawMask ? h('p', { class: 'alert info' }, '검사표 위를 끌어 네모를 그리면, AI 에 보낼 그림에서 그 자리를 흰색으로 덮습니다(결재 칸 · 검사자 서명 등). 모든 검사표에 같은 자리로 적용됩니다.') : null,
       box,
       db.masks.length ? h('p', { class: 'note', style: 'margin:8px 0 0' }, 'AI 에 보낼 때 가리는 영역 ' + db.masks.length + '곳 (빨간 점선) ',
         h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { db.masks = []; save(); render(); } }, '모두 지우기')) : null);
@@ -485,107 +497,222 @@
     });
     return layer;
   }
-  function readForm(f, s) {
-    var rd = db.readings[f.id] || {};
-    var row = s.row;
-    var parts = [];
-    db.specs.forEach(function (x) { if (parts.indexOf(x.part) < 0) parts.push(x.part); });
-    var part = s.part || '';
-    var partSel = h('select', { 'aria-label': '품번' }, [h('option', { value: '' }, '(품번 고르기)')].concat(parts.map(function (p) { return h('option', { value: p, selected: L.key(p) === L.key(part) }, p); })));
-    if (part && !parts.some(function (p) { return L.key(p) === L.key(part); })) partSel.appendChild(h('option', { value: part, selected: true }, part + ' (기준표에 없음)'));
-    partSel.addEventListener('change', function () { keep(); var r0 = db.readings[f.id] || (db.readings[f.id] = { values: {}, done: false }); r0.part = partSel.value; save(); render(); });
-    var pn = L.parseFileName(f.name, settings().nameRule);
-    var lotIn = h('input', { value: rd.lot || (row ? row.plan.lot : '') || pn.lot, 'aria-label': '로트', spellcheck: 'false' });
-    var dateIn = h('input', { value: rd.date || (row ? row.plan.date : '') || pn.date, placeholder: 'YYYY-MM-DD', 'aria-label': '검사일' });
-    var specs = L.specsFor(db.specs, part);
-    var vals = Object.assign({}, rd.values || {});
-    if (ui.aiParsed && ui.aiParsed.fid === f.id) Object.keys(ui.aiParsed.values).forEach(function (k) { vals[k] = ui.aiParsed.values[k]; });
-    var verdictBox = h('div', { class: 'verdict' });
-    var inputs = {};
-    function judgeAll() {
-      var cur = {};
-      specs.forEach(function (sp) { cur[sp.item] = inputs[sp.item].input.value; });
-      var j = L.judgeLot(specs, cur, db.settings);
-      j.items.forEach(function (it) {
-        var o = inputs[it.item];
-        o.row.className = 'item-row ' + (it.status === 'pass' ? 'pass' : it.status === 'fail' ? 'fail' : it.status === 'unread' ? 'hold' : '') + ((ui.lowConf || []).indexOf(it.item) >= 0 ? ' low' : '');
-        o.jd.textContent = it.status === 'pass' ? '합격' + (it.near ? ' · 경계 근처' : '') : it.status === 'fail' ? '불합격 — ' + it.msg : it.status === 'blank' ? '빈 칸' : '확인 필요 — ' + it.msg;
-      });
-      verdictBox.innerHTML = '';
-      add(verdictBox, ['이 검사표 판정: ', st(j.verdict), j.fails.length ? h('span', { class: 'note' }, '벗어난 항목: ' + j.fails.map(function (x) { return x.item; }).join(', ')) : null,
-        j.blanks.length && j.verdict !== 'fail' ? h('span', { class: 'note' }, '빈 칸 ' + j.blanks.length + '개') : null]);
-      return { values: cur, judge: j };
+  /* 같은 품번(없으면 모델)의 다른 검사표에서 항목 목록을 가져옵니다 — 스캔 검사표의 칸을 미리 채우는 데 씀 */
+  function itemsFromOthers(meta, exceptId) {
+    var kp = L.key(meta.part), models = L.splitModels(meta.model).map(L.key), best = null;
+    Object.keys(db.readings).forEach(function (id) {
+      if (id === exceptId) return;
+      var r = db.readings[id];
+      if (!r || !r.items || !r.items.length || !r.meta) return;
+      var hit = (kp && L.key(r.meta.part) === kp) || (!kp && models.length && L.splitModels(r.meta.model).some(function (m) { return models.indexOf(L.key(m)) >= 0; }));
+      if (hit && (!best || (r.done && !best.done) || String(r.at) > String(best.at))) best = r;
+    });
+    if (best) return { items: clone(best.items), from: '같은 ' + (kp ? '품번' : '모델') + '의 다른 검사표' };
+    var ov = (db.overrides || []).filter(function (o) { return kp && L.key(o.part) === kp; });
+    if (ov.length) return { items: ov.map(function (o, i) { return L.cleanItem({ no: /^\d+$/.test(o.item) ? o.item : String(i + 1), label: /^\d+$/.test(o.item) ? '' : o.item, kind: o.kind }, i); }), from: '스펙 덮어쓰기 표' };
+    return null;
+  }
+  /* 판독 초안 — 저장된 기록이 있으면 그것, 없으면 파일 이름 힌트 + 같은 품번 항목으로 */
+  function draftOf(f, info) {
+    var rd = db.readings[f.id];
+    if (rd) {
+      var d = clone(rd);
+      d.meta = d.meta || {}; d.items = d.items || []; d.hogis = d.hogis && d.hogis.length ? d.hogis : [{ no: '', values: {} }]; d.problems = d.problems || {};
+      d.src = {};
+      if (info) L.META_IDS.forEach(function (k) { if (!d.meta[k] && info.meta[k] && info.src[k] === 'filename') { d.meta[k] = info.meta[k]; d.src[k] = 'filename'; } });
+      if (info && !d.hogis.some(function (x) { return x.no; }) && info.hogiSrc === 'filename') { d.hogis[0].no = info.hogis[0]; d.src.hogi = 'filename'; }
+      return d;
     }
-    function keep(done) {
-      var cur = {};
-      specs.forEach(function (sp) { cur[sp.item] = inputs[sp.item].input.value.trim(); });
+    var meta = {}, src = {};
+    if (info) L.META_IDS.forEach(function (k) { if (info.meta[k]) { meta[k] = info.meta[k]; src[k] = 'filename'; } });
+    var hg = info && info.hogis.length ? info.hogis.map(function (x) { return { no: x, values: {} }; }) : [{ no: '', values: {} }];
+    if (info && info.hogis.length) src.hogi = 'filename';
+    var pre = itemsFromOthers(meta, f.id);
+    return { meta: meta, src: src, items: pre ? pre.items : [], itemsFrom: pre ? pre.from : '', hogis: hg, problems: {}, done: false, fresh: true };
+  }
+  function readForm(f, info, an) {
+    var d = draftOf(f, info);
+    var rd = db.readings[f.id];
+    var touched = false;
+    function store(done) {
       var r0 = db.readings[f.id] || {};
-      db.readings[f.id] = { values: Object.assign({}, r0.values || {}, cur), part: partSel.value, lot: lotIn.value.trim(), date: L.toDate(dateIn.value) || dateIn.value.trim(), by: ui.aiParsed && ui.aiParsed.fid === f.id ? 'AI 읽기 + 사람 확인' : (r0.by || '사람'), at: nowText(), done: done === undefined ? (r0.values ? r0.done !== false : false) : done };
-      if (db.readings[f.id].done === false && !Object.keys(cur).some(function (k) { return cur[k]; }) && !r0.values) delete db.readings[f.id];
+      var by;
+      if (ui.aiFor === f.id) by = 'AI 읽기 + 사람 확인';
+      else if (r0.auto === 'text') by = touched ? '글자 층 자동 + 사람 고침' : (r0.by || '글자 층 자동');
+      else by = r0.by && r0.by !== '글자 층 자동' ? r0.by : '사람';
+      db.readings[f.id] = { meta: d.meta, items: d.items, hogis: d.hogis.filter(function (x, i) { return x.no || Object.keys(x.values || {}).some(function (k) { return x.values[k]; }) || i === 0; }), problems: d.problems,
+        auto: r0.auto || '', warnings: r0.warnings, by: by, at: nowText(), done: done == null ? !!r0.done : done };
       save();
     }
-    var rows = specs.map(function (sp) {
-      var input = h('input', { value: vals[sp.item] == null ? '' : vals[sp.item], inputmode: sp.kind === 'okng' ? 'text' : 'decimal', 'aria-label': sp.item + ' 측정값', autocomplete: 'off', spellcheck: 'false' });
-      var jd = h('div', { class: 'jd' });
-      var row0 = h('div', { class: 'item-row' }, h('span', { class: 'nm' }, sp.item), input, h('span', { class: 'sp' }, '기준 ' + L.specText(sp)), jd);
-      inputs[sp.item] = { input: input, jd: jd, row: row0 };
-      input.addEventListener('input', judgeAll);
-      input.addEventListener('change', function () { keep(); });
-      input.addEventListener('keydown', function (e) {
-        if (e.key !== 'Enter') return;
-        e.preventDefault();
-        var ks = Object.keys(inputs), i = ks.indexOf(sp.item);
-        if (i < ks.length - 1) inputs[ks[i + 1]].input.focus(); else saveDone(true);
+    // 머리 칸
+    var metaGrid = h('div', { class: 'meta-grid six' });
+    var dl = h('datalist', { id: 'knownParts' });
+    L.knownIds(db.ships, db.readings).parts.forEach(function (p) { dl.appendChild(h('option', { value: p })); });
+    var dlm = h('datalist', { id: 'knownModels' });
+    L.knownIds(db.ships, db.readings).models.forEach(function (p) { dlm.appendChild(h('option', { value: p })); });
+    L.TEMPLATE.header.forEach(function (fd) {
+      var inp = h('input', { value: d.meta[fd.id] || '', 'aria-label': fd.label, spellcheck: 'false', list: fd.id === 'part' ? 'knownParts' : fd.id === 'model' ? 'knownModels' : null, placeholder: fd.id === 'date' ? 'YYYY-MM-DD' : '' });
+      inp.addEventListener('change', function () {
+        var v = inp.value.trim();
+        d.meta[fd.id] = fd.id === 'date' ? (L.toDate(v) || v) : v; touched = true;
+        delete d.src[fd.id];
+        var refill = (fd.id === 'part' || fd.id === 'model') && !d.items.length;
+        if (refill) { var pre = itemsFromOthers(d.meta, f.id); if (pre) { d.items = pre.items; toast('검사 항목을 ' + pre.from + '에서 가져왔습니다.'); } }
+        store(); render();
       });
-      return row0;
+      metaGrid.appendChild(h('label', { class: 'field' + (d.src[fd.id] === 'filename' ? ' from-name' : '') }, h('span', null, fd.label, d.src[fd.id] === 'filename' ? h('small', { class: 'hint' }, ' 파일 이름에서 짐작') : null), inp));
     });
+    // 항목 × 호기 표
+    var cellsList = L.itemCells(d.items.map(L.cleanItem));
+    var hogiInputs = [], valInputs = [], foot = [];
+    var grid = h('table', { class: 'list sheet-grid' });
+    var trh = h('tr', null, h('th', { scope: 'col' }, 'No'), h('th', { scope: 'col' }, '검사 항목'), h('th', { scope: 'col' }, '구분'));
+    d.hogis.forEach(function (hg, hi) {
+      var inp = h('input', { value: hg.no || '', 'aria-label': '호기 ' + (hi + 1), placeholder: '호기', spellcheck: 'false', class: d.src.hogi === 'filename' && hi === 0 ? 'from-name' : null });
+      inp.addEventListener('change', function () { hg.no = inp.value.trim().replace(/^#/, ''); delete d.src.hogi; touched = true; store(); render(); });
+      hogiInputs.push(inp);
+      trh.appendChild(h('th', { scope: 'col', class: 'hcol' }, inp, d.hogis.length > 1 ? h('button', { type: 'button', class: 'x', title: '이 호기 열 빼기', 'aria-label': '호기 열 빼기', onclick: function () { d.hogis.splice(hi, 1); touched = true; store(); render(); } }, '×') : null));
+    });
+    trh.appendChild(h('th', { scope: 'col' }, '문제점(조치)'));
+    grid.appendChild(h('thead', null, trh));
+    var tb = h('tbody');
+    var lowSet = ui.aiFor === f.id ? ui.lowConf : [];
+    cellsList.forEach(function (c, ci) {
+      var first = ci === 0 || cellsList[ci - 1].item !== c.item;
+      var span = (c.item.subs.length || 1);
+      var tr = h('tr', { class: first ? 'first' : null });
+      if (first) {
+        var sp = L.resolveSpec(c.item, d.meta.part, db.overrides);
+        tr.appendChild(h('td', { rowspan: span, class: 'no' }, c.item.no));
+        tr.appendChild(h('td', { rowspan: span, class: 'lab' }, h('div', null, c.item.label || '(이름 없음)'), h('small', { class: sp.src === 'none' ? 'bad' : null }, (c.item.tool ? c.item.tool + ' · ' : '') + L.specText(sp) + (sp.src === 'override' ? ' (덮어씀)' : ''))));
+      }
+      tr.appendChild(h('td', { class: 'sub' }, c.sub || ''));
+      d.hogis.forEach(function (hg, hi) {
+        var inp = h('input', { value: (hg.values || {})[c.key] || '', inputmode: c.item.kind === 'okng' ? 'text' : 'decimal', 'aria-label': (hg.no || '호기 ' + (hi + 1)) + ' · ' + c.key, autocomplete: 'off', spellcheck: 'false', 'data-k': c.key, 'data-h': hi, class: lowSet.indexOf(c.key) >= 0 ? 'low' : null });
+        inp.addEventListener('input', function () { (hg.values = hg.values || {})[c.key] = inp.value; judgeAll(); });
+        inp.addEventListener('change', function () { touched = true; store(); });
+        inp.addEventListener('keydown', function (e) {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          var col = valInputs.filter(function (x) { return x.h === hi; }), i = col.map(function (x) { return x.el; }).indexOf(inp);
+          if (i < col.length - 1) col[i + 1].el.focus();
+          else { var nx = valInputs.filter(function (x) { return x.h === hi + 1; })[0]; if (nx) nx.el.focus(); else saveDone(true); }
+        });
+        valInputs.push({ el: inp, h: hi, key: c.key });
+        tr.appendChild(h('td', { class: 'v' }, inp));
+      });
+      if (first) {
+        var pin = h('input', { value: d.problems[c.item.no] || '', 'aria-label': 'No ' + c.item.no + ' 문제점', spellcheck: 'false' });
+        pin.addEventListener('change', function () { if (pin.value.trim()) d.problems[c.item.no] = pin.value.trim(); else delete d.problems[c.item.no]; touched = true; store(); });
+        tr.appendChild(h('td', { rowspan: span, class: 'pr' }, pin));
+      }
+      tb.appendChild(tr);
+    });
+    grid.appendChild(tb);
+    var ftr = h('tr', null, h('th', { colspan: 3, scope: 'row' }, '호기 판정'));
+    d.hogis.forEach(function () { var td = h('td', { class: 'jd' }); foot.push(td); ftr.appendChild(td); });
+    ftr.appendChild(h('td'));
+    grid.appendChild(h('tfoot', null, ftr));
+    var detail = h('div', { class: 'jd-detail note' });
+    function judgeAll() {
+      var lines = [];
+      d.hogis.forEach(function (hg, hi) {
+        var j = L.judgeUnit({ items: d.items, values: hg.values || {}, meta: d.meta, problems: d.problems, done: true }, db.overrides, db.settings);
+        var by = {};
+        j.cells.forEach(function (x) { by[x.key] = x; });
+        valInputs.filter(function (x) { return x.h === hi; }).forEach(function (x) {
+          var c = by[x.key], s = c ? c.status : '';
+          x.el.parentNode.className = 'v ' + (s === 'pass' ? (c.near ? 'near' : c.check ? 'chk' : 'pass') : s === 'fail' ? 'fail' : s === 'unread' || s === 'nospec' ? 'hold' : '');
+          x.el.title = c ? (c.msg || (s === 'pass' ? '합격' : '')) : '';
+        });
+        foot[hi].innerHTML = '';
+        foot[hi].appendChild(st(j.verdict === 'wait' ? 'hold' : j.verdict));
+        if (j.fails.length) lines.push((hg.no || '호기 ' + (hi + 1)) + ' 불합격 — ' + j.fails.map(function (x) { return 'No ' + x.key + ' ' + x.raw + '(' + x.msg + ')'; }).join(', '));
+        if (j.unreads.length) lines.push((hg.no || '호기 ' + (hi + 1)) + ' 확인 필요 — ' + j.unreads.map(function (x) { return 'No ' + x.key + '(' + x.msg + ')'; }).join(', '));
+        if (j.blanks.length && j.verdict !== 'fail') lines.push((hg.no || '호기 ' + (hi + 1)) + ' 빈 칸 ' + j.blanks.length + '개');
+      });
+      detail.textContent = lines.join(' / ');
+    }
     function saveDone(next) {
-      keep(true);
-      var j = judgeAll().judge;
-      toast('저장했습니다 — ' + L.VERDICT_LABEL[j.verdict] + '.');
-      ui.aiParsed = null; ui.aiText = ''; ui.lowConf = [];
+      if (!d.meta.part && !d.meta.model) { toast('품번이나 모델명을 적어 주세요(출하일정과 짝지을 때 씀).', true); return; }
+      if (!d.hogis.some(function (x) { return x.no; })) { toast('호기 번호를 적어 주세요.', true); return; }
+      d.src = {};
+      store(true);
+      ui.aiText = ''; ui.lowConf = []; ui.aiFor = '';
+      toast('저장했습니다 — 호기 ' + d.hogis.filter(function (x) { return x.no; }).length + '대.');
       if (next) {
-        var r = rec(), fsx = fileStatus(r);
-        var todo = db.files.filter(function (x) { return x.hasPdf !== false && x.id !== f.id && !fsx(x).done; });
-        if (todo.length) { ui.cur = todo[0].id; ui.page = 1; }
+        var an2 = analysis(), ids2 = idInfoMap(an2);
+        var nx = db.files.filter(function (x) { return x.hasPdf !== false && x.id !== f.id && (fileVerdict(an2, x.id) === 'wait' || (ids2[x.id] && ids2[x.id].status !== 'ok')); })[0];
+        if (nx) { ui.cur = nx.id; ui.page = 1; }
       }
       render();
     }
+    var notice = rd && rd.auto === 'text' ? h('p', { class: 'alert info' }, '글자 층에서 읽었습니다(' + (rd.by || '') + '). 그림과 다른 칸이 있으면 고친 뒤 「판독 완료」를 눌러 주세요.' + (rd.warnings && rd.warnings.length ? ' 알림: ' + rd.warnings.join(' ') : ''))
+      : f.text === false ? h('p', { class: 'alert warn' }, '그림만 있는 PDF(스캔)입니다. 왼쪽 그림을 보며 머리 칸 · 호기 · 값을 적거나, 아래 「AI 로 읽기」로 채운 뒤 대조해 주세요.' + (d.itemsFrom ? ' 검사 항목은 ' + d.itemsFrom + '에서 가져왔습니다.' : ''))
+      : null;
     var form = h('section', { class: 'card read-form' },
       h('h2', null, '값 옮기기'),
-      s.extra ? h('p', { class: 'alert warn' }, '예정 목록과 짝이 없는 파일입니다. 검사표에 적힌 로트를 아래에 적으면 짝을 찾습니다.') : null,
-      s.dupOf ? h('p', { class: 'alert info' }, '같은 로트의 파일이 더 있습니다(중복 업로드). 두 파일 판정이 다르면 ① 화면에 알림이 뜹니다.') : null,
-      h('div', { class: 'meta-grid' }, fld('품번', partSel), fld('로트', lotIn), fld('검사일', dateIn)),
-      row && !s.extra ? h('p', { class: 'note', style: 'margin:6px 0 0' }, '예정 목록: ' + [row.plan.date, row.plan.part, row.plan.name, row.plan.lot].filter(Boolean).join(' · ')) : null,
-      !part ? h('p', { class: 'alert warn' }, '품번을 골라 주세요. 고른 품번의 검사 항목이 나옵니다.') : !specs.length ? h('p', { class: 'alert warn' }, '스펙 기준표에 품번 ' + part + ' 의 항목이 없습니다. ⑤ 스펙 기준표에서 넣어 주세요.') : null,
-      h('div', { class: 'item-rows' }, rows),
-      specs.length ? verdictBox : null,
-      specs.length ? h('p', { class: 'note', style: 'margin:8px 0' }, '빈 칸은 「빈 칸」(검사 항목 누락), 알아볼 수 없으면 「?」 를 적어 주세요(보류). 외관은 OK / NG. Enter 로 다음 칸.') : null,
+      notice,
+      info && info.status === 'hint' ? h('p', { class: 'alert warn' }, '노란 칸은 파일 이름에서 짐작한 것입니다. 검사표 머리 칸 · 호기와 같은지 확인해 주세요.') : null,
+      metaGrid, dl, dlm,
+      d.items.length ? h('div', { class: 'table-wrap', style: 'margin-top:12px' }, grid) : h('p', { class: 'alert warn' }, '검사 항목이 아직 없습니다. 품번(또는 모델명)을 적으면 같은 품번의 다른 검사표에서 항목을 가져옵니다. 처음 보는 양식이면 아래 「검사 항목 고치기」로 넣거나 AI 로 읽어 주세요.'),
+      d.items.length ? detail : null,
+      d.items.length ? h('p', { class: 'note', style: 'margin:8px 0' }, '값은 적힌 그대로(단위 · 쉼표도 그대로). 빈 칸은 비워 두고(보류), 알아볼 수 없으면 「?」(확인 필요), 체크만 있으면 「V」, 육안은 OK / NG. Enter 로 아래 칸.') : null,
       h('div', { class: 'btn-row' },
-        h('button', { type: 'button', class: 'btn btn-primary', disabled: !specs.length, onclick: function () { saveDone(true); } }, '판독 완료 · 다음'),
-        h('button', { type: 'button', class: 'btn', disabled: !specs.length, onclick: function () { saveDone(false); } }, '판독 완료'),
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { saveDone(true); } }, '판독 완료 · 다음'),
+        h('button', { type: 'button', class: 'btn', onclick: function () { saveDone(false); } }, '판독 완료'),
+        h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { d.hogis.push({ no: '', values: {} }); touched = true; store(); render(); } }, '호기 열 더하기'),
         L.isDone(rd) ? h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { db.readings[f.id].done = false; save(); render(); toast('다시 「판독 대기」로 돌렸습니다.'); } }, '다시 대기로') : null),
       L.isDone(rd) ? h('p', { class: 'note', style: 'margin:8px 0 0' }, '판독: ' + (rd.by || '') + ' · ' + (rd.at || '')) : null,
-      specs.length ? aiReadPanel(f, specs) : null);
-    lotIn.addEventListener('change', function () { keep(); });
-    dateIn.addEventListener('change', function () { keep(); });
-    if (specs.length) setTimeout(judgeAll, 0);
+      itemEditor(f, d, function () { touched = true; store(); render(); }),
+      sheetAiPanel(f, d, store));
+    if (d.items.length) setTimeout(judgeAll, 0);
     return form;
   }
-  function aiReadPanel(f, specs) {
-    var prompt = L.buildReadPrompt(specs);
+  function itemEditor(f, d, changed) {
+    var t = h('table', { class: 'list spec' });
+    t.appendChild(h('thead', null, h('tr', null, ['No', '검사 항목(규격 글자)', '측정기', '구분', '방식', ''].map(function (x) { return h('th', null, x); }))));
+    var tb = h('tbody');
+    d.items.forEach(function (it, i) {
+      function inp(k, v, w) { var e = h('input', { value: v, 'aria-label': k, style: w ? 'width:' + w : null }); e.addEventListener('change', function () { it[k] = k === 'subs' ? e.value.split(/[,\/\s]+/).filter(Boolean).map(function (s) { return s.toUpperCase(); }) : e.value.trim(); if (k === 'label' || k === 'tool') delete it.kind; d.items[i] = L.cleanItem(it, i); changed(); }); return e; }
+      var kind = h('select', { 'aria-label': '방식' }, [['num', '수치'], ['okng', '육안 OK/NG']].map(function (o) { return h('option', { value: o[0], selected: L.cleanItem(it, i).kind === o[0] }, o[1]); }));
+      kind.addEventListener('change', function () { it.kind = kind.value; changed(); });
+      tb.appendChild(h('tr', null, h('td', null, inp('no', it.no, '52px')), h('td', null, inp('label', it.label || '')), h('td', null, inp('tool', it.tool || '')), h('td', null, inp('subs', (it.subs || []).join(','), '80px')), h('td', null, kind),
+        h('td', null, h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { d.items.splice(i, 1); changed(); } }, '빼기'))));
+    });
+    t.appendChild(tb);
+    var pre = itemsFromOthers(d.meta, f.id);
+    return h('details', { class: 'block', style: 'margin-top:14px' },
+      h('summary', null, '검사 항목 고치기 (' + d.items.length + '개)'),
+      h('p', { class: 'note' }, '검사 항목 칸의 「420±1」 「48 +1.0/-0.5」 「1.5 MAX」 같은 글자에서 하한 · 상한을 읽습니다. 구분은 「LH,RH」 처럼 쉼표로. 고치면 이 검사표에만 적용됩니다(⑤ 덮어쓰기 표는 품번 전체).'),
+      d.items.length ? h('div', { class: 'table-wrap' }, t) : null,
+      h('div', { class: 'btn-row', style: 'margin-top:8px' },
+        h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { d.items.push({ no: String(d.items.length + 1), label: '', tool: '', subs: [] }); changed(); } }, '줄 더하기'),
+        pre ? h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { if (d.items.length && !confirm('지금 항목을 ' + pre.from + '의 항목으로 바꿀까요?')) return; d.items = pre.items; changed(); } }, pre.from + '에서 가져오기') : null));
+  }
+  function sheetAiPanel(f, d, store) {
+    var prompt = L.buildSheetPrompt(d.items);
     var ans = h('textarea', { rows: 6, placeholder: 'AI 의 답(JSON)을 여기에 붙여 넣어 주세요.', 'aria-label': 'AI 답' });
-    ans.value = ui.aiText || '';
+    ans.value = ui.aiFor === f.id ? ui.aiText || '' : '';
     function apply() {
-      var p = L.parseAiReading(ans.value, specs);
-      ui.aiText = ans.value;
+      var p = L.parseSheetAi(ans.value, d.items);
+      ui.aiText = ans.value; ui.aiFor = f.id;
       if (!p.ok) { toast(p.error, true); return; }
-      ui.aiParsed = { fid: f.id, values: p.values }; ui.lowConf = p.lowConf;
-      var r0 = db.readings[f.id] || (db.readings[f.id] = { values: {}, done: false });
-      if (p.lot && !r0.lot) r0.lot = p.lot;
-      if (p.date && !r0.date) r0.date = p.date;
-      save(); render();
-      toast('AI 가 읽은 값을 칸에 넣었습니다. 노란 칸(확신 낮음)을 검사표와 대조한 뒤 「판독 완료」를 눌러 주세요.' + (p.missing.length ? ' 빠진 항목: ' + p.missing.join(', ') : ''));
+      Object.keys(p.meta).forEach(function (k) { d.meta[k] = p.meta[k]; });
+      if (p.items && p.items.length && !d.items.length) d.items = p.items;
+      if (!d.items.length) { var pre = itemsFromOthers(d.meta, f.id); if (pre) d.items = pre.items; }
+      if (p.hogis.length) {
+        var keep = d.hogis.filter(function (x) { return x.no && !p.hogis.some(function (y) { return L.key(y.no) === L.key(x.no); }); });
+        d.hogis = p.hogis.map(function (y) {
+          var old = d.hogis.filter(function (x) { return x.no && L.key(x.no) === L.key(y.no); })[0];
+          return { no: y.no, values: Object.assign({}, old ? old.values : {}, y.values) };
+        }).concat(keep.filter(function (x) { return Object.keys(x.values || {}).length; }));
+      }
+      Object.keys(p.problems).forEach(function (k) { d.problems[k] = p.problems[k]; });
+      ui.lowConf = p.lowConf;
+      d.src = {};
+      store(false); render();
+      toast('AI 가 읽은 값을 칸에 넣었습니다. 노란 칸(확신 낮음)부터 검사표와 대조한 뒤 「판독 완료」를 눌러 주세요.' + (p.unknown.length ? ' 모르는 칸: ' + p.unknown.join(', ') : ''));
     }
     function saveImage() {
       maskedImage(f, ui.page).then(function (c) {
@@ -607,126 +734,136 @@
       maskedImage(f, ui.page).then(function (cv) {
         var msgs = [{ role: 'system', content: '너는 손으로 쓴 제품 검사표의 값을 옮겨 적는 보조야. 그림에 없는 값을 만들지 마.' },
           { role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: cv.toDataURL('image/jpeg', 0.88) } }] }];
-        return E.callChat(c, msgs, { maxTokens: 1500 });
-      }).then(function (text) { ans.value = text; ui.aiText = text; apply(); }, function (e) { toast(e.message, true); sendBtn.disabled = false; sendBtn.textContent = '그림과 함께 AI 서버로 보내기(선택)'; });
+        return E.callChat(c, msgs, { maxTokens: 2000 });
+      }).then(function (text) { ans.value = text; apply(); }, function (e) { toast(e.message, true); sendBtn.disabled = false; sendBtn.textContent = '그림과 함께 AI 서버로 보내기(선택)'; });
     });
-    var demo = f.sample && SM.truth[f.name] ? h('button', { type: 'button', class: 'btn btn-sm', onclick: function () {
-      var t = SM.truth[f.name], v = {}, low = [];
-      specs.forEach(function (sp, i) { v[sp.item] = t[sp.item] == null ? '' : t[sp.item]; if (i === 1) low.push(sp.item); });
-      var plan = SM.plan.filter(function (p) { return f.name.indexOf(p.lot) >= 0; })[0];
-      ans.value = '```json\n' + JSON.stringify({ 로트: plan ? plan.lot : (/^스캔_/.test(f.name) ? SM.planDetail.scanned : ''), 검사일: plan ? plan.date : '2026-10-15', 값: v, 확신낮음: low }, null, 2) + '\n```';
-      ui.aiText = ans.value; toast('가상 「AI 답」 예시를 넣었습니다(샘플 전용). 「답 읽어 칸 채우기」를 눌러 보세요.');
+    var truth = f.sample && SM.truth[f.name];
+    var demo = truth && f.text === false ? h('button', { type: 'button', class: 'btn btn-sm', onclick: function () {
+      var m = truth.meta, low = [];
+      var hogis = truth.hogis.map(function (x) { return { 호기: x.no, 값: x.values }; });
+      var firstNum = L.itemCells(truth.items.map(L.cleanItem)).filter(function (c) { return c.item.kind === 'num'; })[0];
+      if (firstNum) low.push(firstNum.key);
+      var o = { 모델명: m.model.split(' / ')[0], 품번: m.part, 품명: m.name, 관리번호: m.mgmt, 작성일: m.date, 제작공정명: m.process };
+      if (!d.items.length) o['항목'] = truth.items.map(function (it) { return { No: it.no, 검사항목: it.label, 측정기: it.tool, 구분: it.subs }; });
+      o['호기'] = hogis; o['문제점'] = truth.problems; o['확신낮음'] = low;
+      ans.value = '```json\n' + JSON.stringify(o, null, 2) + '\n```';
+      ui.aiText = ans.value; ui.aiFor = f.id; toast('가상 「AI 답」 예시를 넣었습니다(샘플 전용). 「답 읽어 칸 채우기」를 눌러 보세요.');
     } }, '가상 AI 답 예시 넣기(샘플 전용)') : null;
-    return h('details', { class: 'block', style: 'margin-top:14px', open: !!ui.aiText },
-      h('summary', null, 'AI 로 읽기 (반자동)'),
+    return h('details', { class: 'block', style: 'margin-top:10px', open: !!(ui.aiFor === f.id && ui.aiText) || f.text === false },
+      h('summary', null, 'AI 로 읽기 (반자동 · 선택)'),
       h('ol', { class: 'steps' },
-        h('li', null, '검사표 그림을 받거나 복사합니다. 가릴 영역(검사자 서명 등)은 흰색으로 덮입니다.'),
-        h('li', null, '회사가 허용한 AI 대화창에 그림을 첨부하고 아래 프롬프트를 붙여 넣습니다.'),
+        h('li', null, '검사표 그림을 받거나 복사합니다. 가릴 영역(결재 칸 · 검사자 서명)은 흰색으로 덮입니다.'),
+        h('li', null, '회사가 허용한 AI 대화창에 그림을 첨부하고 아래 프롬프트를 붙여 넣습니다. 이 도구는 기본으로 아무 데도 보내지 않습니다.'),
         h('li', null, 'AI 의 답(JSON)을 붙여 넣고 「답 읽어 칸 채우기」 → 검사표와 대조해 고친 뒤 「판독 완료」.')),
       h('div', { class: 'btn-row' },
         h('button', { type: 'button', class: 'btn', onclick: saveImage }, '그림 받기(JPG)'),
         h('button', { type: 'button', class: 'btn', onclick: copyImage }, '그림 복사'),
         h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { copyText(prompt); } }, '프롬프트 복사')),
-      h('details', { style: 'margin:8px 0' }, h('summary', null, '프롬프트 보기'), h('pre', { class: 'mono', style: 'white-space:pre-wrap;background:#fafbfd;border:1px solid var(--line);border-radius:10px;padding:10px' }, prompt)),
+      h('details', { style: 'margin:8px 0' }, h('summary', null, '프롬프트 보기'), h('pre', { class: 'mono prompt' }, prompt)),
       ans,
       h('div', { class: 'btn-row', style: 'margin-top:8px' },
         h('button', { type: 'button', class: 'btn btn-primary', onclick: apply }, '답 읽어 칸 채우기'),
-        h('span', { class: 'ai-send' }, sendBtn, ready ? null : h('small', { class: 'note', style: 'margin-left:6px' }, '자동 보내기는 ', h('a', { href: '#/settings' }, 'AI 연결 설정'), ' 후에(그림 입력을 받는 모델이어야 합니다).')),
+        h('span', { class: 'ai-send' }, sendBtn, ready ? null : h('small', { class: 'note', style: 'margin-left:6px' }, '자동 보내기는 ', h('a', { href: '#/settings' }, 'AI 연결 설정'), ' 후에(그림 입력을 받는 모델).')),
         demo),
-      h('p', { class: 'note', style: 'margin:8px 0 0' }, '외부 AI 에 검사표 그림을 보내도 되는지는 회사 보안 기준을 먼저 확인해 주세요(기획서 10장). AI 가 읽은 값은 그대로 믿지 말고 반드시 검사표와 대조합니다.'));
+      h('p', { class: 'note', style: 'margin:8px 0 0' }, '외부 AI 에 검사표 그림을 보내도 되는지는 회사 보안 기준을 먼저 확인해 주세요. AI 가 읽은 값은 그대로 믿지 말고 반드시 검사표와 대조합니다.'));
   }
 
-  /* ── ③ 합불 결과 ─────────────────────────── */
+  /* ── ③ 검사 결과 ─────────────────────────── */
   function pageResult() {
-    var head0 = pageHead('③', '합불 결과 — 불합격 · 검사 누락 · 월별 불량률');
-    if (!db.plan.length && !db.files.length) return [head0, emptyNotice()];
-    var r = rec(), c = r.counts, fl = L.failList(r), ml = L.missingList(r), mon = L.monthly(r), parts = L.byPart(r), items = L.byItem(r);
-    var judged = c.pass + c.fail;
-    var maxPlan = Math.max.apply(null, mon.map(function (m) { return m.plan; }).concat([1]));
-    function seg(cls, n, total) { return n ? h('i', { class: cls, style: 'width:' + (n / total * 100) + '%', title: L.VERDICT_LABEL[cls] + ' ' + n }) : null; }
+    var head0 = pageHead('③', '검사 결과 — 불합격 리스트 · 호기별 결과');
+    if (!db.files.length) return [head0, emptyNotice()];
+    var an = analysis(), c = an.counts, parts = L.byPart(an), items = L.byItem(an);
+    var units = an.units.slice().sort(function (a, b) { var o = { fail: 0, hold: 1, wait: 2, pass: 3 }; return (o[a.judge.verdict] - o[b.judge.verdict]) || ((a.meta.date || '') < (b.meta.date || '') ? -1 : (a.meta.date || '') > (b.meta.date || '') ? 1 : 0); });
+    var shipOf = {};
+    an.rows.forEach(function (r) { r.units.forEach(function (u) { shipOf[u.id] = r.ship; }); });
+    var judged = an.units.filter(function (u) { return u.judge.verdict === 'pass' || u.judge.verdict === 'fail'; }).length;
     return [
-      pageHead('③', '합불 결과 — 불합격 · 검사 누락 · 월별 불량률', '판독한 값과 스펙 기준표로 판정한 결과입니다. 불합격률 = 불합격 ÷ 판정된 로트(합격 + 불합격).',
-        h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { exportResult(r); } }, '엑셀로 내려받기'))),
+      pageHead('③', '검사 결과 — 불합격 리스트 · 호기별 결과', '검사표의 호기마다 판정합니다. 한 칸이라도 공차 밖이면 불합격, 공차와 같은 값은 합격(설정에서 바꿈).',
+        h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { exportResult(an); } }, '엑셀로 내려받기'))),
       h('div', { class: 'tiles' },
-        tile('불합격', c.fail + '로트', '판정 ' + judged + '로트 중 ' + pct(judged ? c.fail / judged : null), c.fail ? 'over' : 'ok'),
-        tile('검사 누락', (c.missing + c.wait) + '로트', '업로드 누락 ' + c.missing + ' · 판독 대기 ' + c.wait, c.missing ? 'over' : null),
-        tile('보류', c.hold + '로트', '빈 칸 · 못 읽은 칸 · 확인 필요'),
-        tile('합격', c.pass + '로트', '경계 근처 항목은 항목별 표에')),
-      h('section', { class: 'card' }, h('h2', null, '불합격 제품 리스트 (' + c.fail + '로트 · ' + fl.length + '항목)'),
-        fl.length ? table(['예정일', '품번', '품명', '로트', '수량', '벗어난 항목', '기준', '적힌 값', '내용', '파일'], fl.map(function (x) {
-          return [x.date, x.part, x.name || '', x.lot, x.qty == null ? '' : x.qty, x.item, x.spec, x.raw, x.msg, x.file];
-        }), { num: [0, 0, 0, 0, 1, 0, 0, 1, 0, 0], nw: [0, 1, 3, 6] }) : h('p', { class: 'note' }, '판정된 로트 가운데 불합격이 없습니다.')),
-      h('section', { class: 'card' }, h('h2', null, '검사 누락 리스트 (' + ml.length + '건)'),
-        h('p', { class: 'note' }, '업로드 누락 = 공유폴더에 검사표가 없음 · 판독 대기 = 검사표는 있으나 아직 옮기지 않음 · 검사 항목 누락 = 검사표에 빈 칸 · 판독 확인 필요 = 글씨를 못 읽었거나 단위가 다름.'),
-        ml.length ? table(['예정일', '품번', '로트', '구분', '내용', '파일'], ml.map(function (x) {
-          return { cls: x.type === '업로드 누락' ? 'row-missing' : null, cells: [x.date, x.part, x.lot, st(x.type === '업로드 누락' ? 'missing' : x.type === '판독 대기' ? 'wait' : 'hold', x.type), x.detail, x.file] };
-        }), { nw: [0, 1, 2] }) : h('p', { class: 'note' }, '빠진 것이 없습니다.')),
-      h('section', { class: 'card' }, h('h2', null, '월별 요약'),
-        h('div', { class: 'legend', style: 'margin-bottom:8px' }, [['pass', '합격'], ['fail', '불합격'], ['hold', '보류'], ['wait', '판독 대기'], ['missing', '업로드 누락']].map(function (x) { return h('span', { class: 'lg' }, h('i', { class: x[0] }), x[1]); })),
-        h('div', { class: 'mon-bars', style: 'margin-bottom:14px' }, mon.map(function (m) {
-          return h('div', { class: 'mon-bar' }, h('span', null, m.label),
-            h('div', { class: 'bar', style: 'width:' + (m.plan / maxPlan * 100) + '%' }, seg('pass', m.pass, m.plan), seg('fail', m.fail, m.plan), seg('hold', m.hold + m.nospec, m.plan), seg('wait', m.wait, m.plan), seg('missing', m.missing, m.plan)),
-            h('span', { class: 'num note' }, '불합격률 ' + pct(m.failRate)));
-        })),
-        table(['월', '예정', '업로드', '업로드율', '판정', '합격', '불합격', '불합격률', '보류', '판독 대기', '업로드 누락', '불합격 수량'], mon.map(function (m) {
-          return [m.label, m.plan, m.uploaded, pct(m.uploadRate), m.judged, m.pass, m.fail, pct(m.failRate), m.hold + m.nospec, m.wait, m.missing, m.failQty || ''];
-        }), { num: [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] })),
+        tile('불합격 호기', c.unitFail + '대', '판정 ' + judged + '대 중 ' + pct(judged ? c.unitFail / judged : null), c.unitFail ? 'over' : 'ok'),
+        tile('호기 기록', c.units + '대', '검사표 ' + c.files + '장'),
+        tile('보류 · 판독 대기', an.units.filter(function (u) { return u.judge.verdict === 'hold'; }).length + ' · ' + an.units.filter(function (u) { return u.judge.verdict === 'wait'; }).length, '빈 칸 · 못 읽은 칸 · 아직 안 옮김'),
+        tile('식별 필요 파일', (c.unknown + c.hint) + '장', '모델/품번 · 호기를 못 찾음', c.unknown ? 'over' : null)),
+      h('section', { class: 'card' }, h('h2', null, '불합격 리스트 (' + c.unitFail + '대 · ' + an.fails.length + '칸)'),
+        an.fails.length ? table(['출하일', '남은 날', '모델', '품번', '호기', 'No', '검사 항목', '기준', '적힌 값', '내용', '문제점', '검사표'], an.fails.map(function (x) {
+          return { cls: 'row-fail', cells: [x.shipDate || '(출하일정 없음)', ddayCell(x.days), x.model, x.part, h('b', null, x.hogi), x.no + (x.sub ? ' ' + x.sub : ''), x.label, x.spec, x.raw, x.msg, x.problem, x.file] };
+        }), { nw: [0, 1, 4, 5, 7] }) : h('p', { class: 'note' }, '판정한 호기 가운데 불합격이 없습니다.')),
+      h('section', { class: 'card' }, h('h2', null, '호기별 결과 (' + an.units.length + ')'),
+        units.length ? table(['작성일', '모델', '품번', '호기', '판정', '벗어난 칸', '빈 칸 · 확인 필요', '체크만', '출하일', '검사표', '판독'], units.map(function (u) {
+          var j = u.judge, s = shipOf[u.id];
+          return { cls: j.verdict === 'fail' ? 'row-fail' : null, cells: [u.meta.date || '-', u.meta.model || '', u.meta.part || '', h('b', null, u.hogi), st(j.verdict),
+            failText(j), [j.blanks.length ? '빈 칸 ' + j.blanks.length : '', j.unreads.length ? '확인 ' + j.unreads.length : ''].filter(Boolean).join(' · '), j.checks.length || '',
+            s ? s.date : '-', u.file.name, u.done ? u.by : ''] };
+        }), { nw: [0, 3, 8] }) : h('p', { class: 'note' }, '호기를 찾은 검사표가 없습니다.')),
       h('div', { class: 'grid-2' },
         h('section', { class: 'card' }, h('h2', null, '품번별'),
-          table(['품번', '품명', '예정', '판정', '불합격', '불합격률', '업로드 누락'], parts.map(function (p) { return [p.part, p.name || '', p.plan, p.judged, p.fail, pct(p.failRate), p.missing]; }), { num: [0, 0, 1, 1, 1, 1, 1] })),
-        h('section', { class: 'card' }, h('h2', null, '항목별 (불합격 · 경계 근처 많은 순)'),
-          items.length ? table(['품번', '항목', '기준', '판정', '불합격', '하한 밑', '상한 위', '경계 근처', '빈 칸'], items.map(function (x) { return [x.part, x.item, x.spec, x.n, x.fail, x.low, x.high, x.near, x.blank]; }), { num: [0, 0, 0, 1, 1, 1, 1, 1, 1] }) : h('p', { class: 'note' }, '판독한 값이 없습니다.'),
-          h('p', { class: 'note', style: 'margin-top:8px' }, '경계 근처 = 합격이지만 공차 폭의 ' + settings().nearPct + '% 안쪽(설정에서 바꿈). 불합격이 나기 전에 쏠림을 보는 참고값입니다.')))
+          table(['품번(모델)', '호기', '판정', '불합격', '불합격률', '보류', '대기'], parts.map(function (p) { return [p.part, p.units, p.judged, p.fail, pct(p.failRate), p.hold, p.wait]; }), { num: [0, 1, 1, 1, 1, 1, 1] })),
+        h('section', { class: 'card' }, h('h2', null, '칸별 (불합격 · 경계 근처 많은 순)'),
+          items.length ? table(['품번', '칸', '검사 항목', '기준', '판정', '불합격', '하한 밑', '상한 위', '경계 근처'], items.slice(0, 40).map(function (x) { return [x.part, x.key, x.label, x.spec, x.n, x.fail, x.low, x.high, x.near]; }), { num: [0, 0, 0, 0, 1, 1, 1, 1, 1] }) : h('p', { class: 'note' }, '판독한 값이 없습니다.'),
+          h('p', { class: 'note', style: 'margin-top:8px' }, '경계 근처 = 합격이지만 공차 폭의 ' + settings().nearPct + '% 안쪽(설정에서 바꿈).')))
     ];
   }
-  function exportResult(r) {
+  function exportResult(an) {
     var wb = XLSX.utils.book_new();
     function sheet(name, head, rows) { XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([head].concat(rows)), name); }
-    sheet('합불_전체', ['예정일', '품번', '품명', '로트', '수량', '상태', '벗어난 항목', '파일', '알림'], r.rows.map(function (x) {
-      return [x.plan.date, x.plan.part, x.plan.name || '', x.plan.lot, x.plan.qty, L.VERDICT_LABEL[x.status], x.judge ? x.judge.fails.map(function (i) { return i.item; }).join(', ') : '', x.files.map(function (f) { return f.file.name; }).join(' / '), x.notes.join(' · ')];
+    var shipOf = {};
+    an.rows.forEach(function (r) { r.units.forEach(function (u) { shipOf[u.id] = r.ship; }); });
+    sheet('불합격_리스트', ['출하일', '남은 날', '모델', '품번', '품명', '호기', 'No', '구분', '검사 항목', '기준', '적힌 값', '내용', '문제점(조치)', '작성일', '검사표'],
+      an.fails.map(function (x) { return [x.shipDate, L.dday(x.days), x.model, x.part, x.name, x.hogi, x.no, x.sub, x.label, x.spec, x.raw, x.msg, x.problem, x.sheetDate, x.file]; }));
+    sheet('검사_결과', ['작성일', '모델', '품번', '품명', '관리 번호', '호기', '판정', '벗어난 칸', '빈 칸', '확인 필요', '체크만', '출하일', '검사표', '판독', '판독 시각'], an.units.map(function (u) {
+      var j = u.judge, s = shipOf[u.id];
+      return [u.meta.date || '', u.meta.model || '', u.meta.part || '', u.meta.name || '', u.meta.mgmt || '', u.hogi, L.VERDICT_LABEL[j.verdict], failText(j), j.blanks.map(function (x) { return x.key; }).join(', '), j.unreads.map(function (x) { return x.key; }).join(', '), j.checks.length, s ? s.date : '', u.file.name, u.done ? u.by : '', u.done ? u.at : ''];
     }));
-    sheet('불합격_리스트', ['예정일', '품번', '품명', '로트', '수량', '벗어난 항목', '기준', '적힌 값', '읽은 값', '내용', '파일'], L.failList(r).map(function (x) { return [x.date, x.part, x.name || '', x.lot, x.qty, x.item, x.spec, x.raw, x.value, x.msg, x.file]; }));
-    sheet('검사누락_리스트', ['예정일', '품번', '품명', '로트', '구분', '내용', '파일'], L.missingList(r).map(function (x) { return [x.date, x.part, x.name || '', x.lot, x.type, x.detail, x.file]; }));
-    sheet('월별_요약', ['월', '예정', '업로드', '업로드율', '판정', '합격', '불합격', '불합격률', '보류', '판독 대기', '업로드 누락', '불합격 수량'], L.monthly(r).map(function (m) {
-      return [m.label, m.plan, m.uploaded, m.uploadRate == null ? '' : L.round(m.uploadRate, 4), m.judged, m.pass, m.fail, m.failRate == null ? '' : L.round(m.failRate, 4), m.hold + m.nospec, m.wait, m.missing, m.failQty];
-    }));
-    sheet('품번별', ['품번', '품명', '예정', '판정', '불합격', '불합격률', '업로드 누락'], L.byPart(r).map(function (p) { return [p.part, p.name || '', p.plan, p.judged, p.fail, p.failRate == null ? '' : L.round(p.failRate, 4), p.missing]; }));
-    sheet('항목별', ['품번', '항목', '기준', '판정', '불합격', '하한 밑', '상한 위', '경계 근처', '빈 칸'], L.byItem(r).map(function (x) { return [x.part, x.item, x.spec, x.n, x.fail, x.low, x.high, x.near, x.blank]; }));
     var long = [];
-    r.rows.forEach(function (x) { if (x.judge) x.judge.items.forEach(function (it) { long.push([x.plan.date, x.plan.part, x.plan.lot, it.item, it.spec, it.raw, it.value == null ? '' : it.value, L.VERDICT_LABEL[it.status] || ({ blank: '빈 칸', unread: '확인 필요' })[it.status], it.msg, x.reading && x.reading.by || '', x.file ? x.file.name : '']); }); });
-    sheet('판독값', ['예정일', '품번', '로트', '항목', '기준', '적힌 값', '읽은 값', '판정', '내용', '판독', '파일'], long);
-    sheet('예정에_없는_파일', ['파일', '이름 규칙'], r.extra.map(function (x) { return [x.file.name, x.parsed.ok ? '맞음' : '다름']; }));
-    XLSX.writeFile(wb, '합불판정_' + stamp() + '.xlsx');
+    an.units.forEach(function (u) { u.judge.cells.forEach(function (c) { long.push([u.meta.part || '', u.meta.model || '', u.hogi, c.no, c.sub, c.label, c.spec, c.raw, c.value == null ? '' : c.value, ({ pass: '합격', fail: '불합격', blank: '빈 칸', unread: '확인 필요', nospec: '규격 없음' })[c.status], c.msg, u.file.name]); }); });
+    sheet('측정값_전체', ['품번', '모델', '호기', 'No', '구분', '검사 항목', '기준', '적힌 값', '읽은 값', '판정', '내용', '검사표'], long);
+    var ship = function (statuses) { return L.shipList(an, statuses).map(function (r) { return [r.ship.date, L.dday(r.days), r.ship.model, r.ship.part, r.ship.hogi, r.ship.qty, L.VERDICT_LABEL[r.status], r.unit ? failText(r.unit.judge) || holdText(r) : '', r.notes.join(' · '), r.unit ? r.unit.file.name : '']; }); };
+    var sh = ['출하일', '남은 날', '모델', '품번', '호기', '수량', '상태', '내용', '알림', '검사표'];
+    sheet('출하_대조', sh, ship(['none', 'fail', 'wait', 'hold', 'pass']));
+    sheet('검사표_없음', sh, ship(['none']));
+    sheet('미판정', sh, ship(['wait', 'hold']));
+    sheet('식별_필요', ['파일', '상태', '짐작한 모델', '짐작한 품번', '짐작한 호기', '모자란 것'], an.ids.filter(function (i) { return i.status !== 'ok'; }).map(function (i) { return [i.file.name, ID_LABEL[i.status], i.meta.model || '', i.meta.part || '', i.hogis.join(', '), i.missing.join(', ')]; }));
+    sheet('출하일정에_없는_검사', ['작성일', '모델', '품번', '호기', '판정', '검사표'], an.extra.map(function (u) { return [u.meta.date || '', u.meta.model || '', u.meta.part || '', u.hogi, L.VERDICT_LABEL[u.judge.verdict], u.file.name]; }));
+    XLSX.writeFile(wb, '검사결과_' + stamp() + '.xlsx');
   }
 
   /* ── ④ AI 요약 ───────────────────────────── */
   function pageAi() {
     var head0 = pageHead('④', 'AI 요약 프롬프트');
-    if (!db.plan.length) return [head0, emptyNotice()];
-    var s = settings(), r = rec();
-    var built = L.buildSummaryPrompt(r, { mask: s.maskAlias });
+    if (!db.files.length && !db.ships.length) return [head0, emptyNotice()];
+    var s = settings(), an = analysis();
+    var built = L.buildSummaryPrompt(an, { mask: s.maskAlias });
     var mask = h('input', { type: 'checkbox' }); mask.checked = s.maskAlias;
     mask.addEventListener('change', function () { db.settings.maskAlias = mask.checked; save(); render(); });
     var answer = h('textarea', { rows: 10, 'aria-label': 'AI 답' }); answer.value = db.aiNote || '';
     answer.addEventListener('change', function () { db.aiNote = L.unmask(answer.value, built.map); save(); });
     var mapRows = Object.keys(built.map).map(function (k) { return [built.map[k], k]; });
     return [
-      pageHead('④', 'AI 요약 프롬프트', '계산된 숫자만 담은 프롬프트입니다. 회사가 허용한 AI 에 붙여 넣어 보고용 요약과 확인할 점을 받습니다.'),
+      pageHead('④', 'AI 요약 프롬프트', '계산된 숫자만 담은 프롬프트입니다. 회사가 허용한 AI 에 붙여 넣어 보고용 요약과 먼저 처리할 순서를 받습니다.'),
       h('section', { class: 'card' },
-        h('label', { class: 'opt' }, mask, h('span', null, h('span', { class: 't' }, '품번을 「제품1」 같은 별칭으로 가리기(권장)'), h('span', { class: 's' }, '대응표는 이 PC 에만 있고, 답의 별칭은 원래 품번으로 되돌려 저장합니다.'))),
-        mapRows.length && s.maskAlias ? h('details', { style: 'margin-top:8px' }, h('summary', null, '별칭 대응표 ' + mapRows.length + '개'), table(['별칭', '품번'], mapRows)) : null,
-        h('pre', { class: 'mono', style: 'white-space:pre-wrap;background:#fafbfd;border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:12px;max-height:420px;overflow:auto' }, built.text),
+        h('label', { class: 'opt' }, mask, h('span', null, h('span', { class: 't' }, '품번 · 모델을 「제품1」 「모델1」 같은 별칭으로 가리기(권장)'), h('span', { class: 's' }, '대응표는 이 PC 에만 있고, 답의 별칭은 원래 이름으로 되돌려 저장합니다.'))),
+        mapRows.length && s.maskAlias ? h('details', { style: 'margin-top:8px' }, h('summary', null, '별칭 대응표 ' + mapRows.length + '개'), table(['별칭', '원래 이름'], mapRows)) : null,
+        h('pre', { class: 'mono prompt', style: 'margin-top:12px;max-height:420px;overflow:auto' }, built.text),
         h('div', { class: 'btn-row', style: 'margin:10px 0' },
           h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { copyText(built.text); } }, '프롬프트 복사'),
-          AIP.sendButton('설정한 AI 서버로 보내기(선택)', function () { return built.text; }, function (text) { text = L.unmask(text, built.map); answer.value = text; db.aiNote = text; save(); toast('AI 답을 받았습니다(별칭은 원래 품번으로 되돌림).'); },
+          AIP.sendButton('설정한 AI 서버로 보내기(선택)', function () { return built.text; }, function (text) { text = L.unmask(text, built.map); answer.value = text; db.aiNote = text; save(); toast('AI 답을 받았습니다(별칭은 원래 이름으로 되돌림).'); },
             { toast: toast, settingsHref: '#/settings', system: '너는 제조 품질 담당자를 돕는 보조야. 주어진 사실 밖의 숫자를 만들지 마.' })),
         fld('AI 답 (붙여 넣으면 이 브라우저에 저장)', answer))
     ];
   }
 
-  /* ── ⑤ 스펙 기준표 ───────────────────────── */
+  /* ── ⑤ 스펙 ──────────────────────────────── */
   function pageSpec() {
-    var rows = db.specs;
+    // 품번마다 가장 나중에 판독한 검사표의 항목
+    var latest = {};
+    Object.keys(db.readings).forEach(function (id) {
+      var r = db.readings[id]; if (!r || !r.items || !r.items.length || !r.meta) return;
+      var k = r.meta.part || r.meta.model; if (!k) return;
+      if (!latest[k] || String(r.at) > String(latest[k].at)) latest[k] = r;
+    });
+    var parts = Object.keys(latest).sort();
+    var rows = db.overrides;
     function upd(i, k, v) {
       var s0 = Object.assign({}, rows[i]); s0[k] = v;
       var c = L.cleanSpec({ part: s0.part, item: s0.item, lower: s0.lower, upper: s0.upper, unit: s0.unit, kind: s0.kind === 'okng' ? 'OK/NG' : '수치' });
@@ -734,32 +871,43 @@
       delete c.error; rows[i] = c; save(); render();
     }
     var t = h('table', { class: 'list spec' });
-    t.appendChild(h('thead', null, h('tr', null, ['품번', '검사 항목', '하한', '상한', '단위', '판정 방식', ''].map(function (x) { return h('th', null, x); }))));
+    t.appendChild(h('thead', null, h('tr', null, ['품번', '검사 항목(또는 No)', '하한', '상한', '단위', '방식', ''].map(function (x) { return h('th', null, x); }))));
     var tb = h('tbody');
     rows.forEach(function (s0, i) {
       function inp(k, num) { var e = h('input', { value: s0[k] == null ? '' : s0[k], inputmode: num ? 'decimal' : null, 'aria-label': k }); e.addEventListener('change', function () { upd(i, k, e.value); }); return e; }
-      var kind = h('select', { 'aria-label': '판정 방식' }, [['num', '수치'], ['okng', 'OK/NG']].map(function (o) { return h('option', { value: o[0], selected: s0.kind === o[0] }, o[1]); }));
+      var kind = h('select', { 'aria-label': '방식' }, [['num', '수치'], ['okng', '육안 OK/NG']].map(function (o) { return h('option', { value: o[0], selected: s0.kind === o[0] }, o[1]); }));
       kind.addEventListener('change', function () { upd(i, 'kind', kind.value); });
       tb.appendChild(h('tr', null, h('td', null, inp('part')), h('td', null, inp('item')), h('td', null, s0.kind === 'okng' ? '-' : inp('lower', true)), h('td', null, s0.kind === 'okng' ? '-' : inp('upper', true)), h('td', null, inp('unit')), h('td', null, kind),
         h('td', null, h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { rows.splice(i, 1); save(); render(); } }, '빼기'))));
     });
     t.appendChild(tb);
     return [
-      pageHead('⑤', '스펙 기준표', '품번별 검사 항목과 하한 · 상한입니다. 엑셀로 넣은 뒤 여기서 고칠 수 있습니다. 상한만 있는 항목(예: 흔들림 0.03 이하)은 하한을 비워 둡니다.',
+      pageHead('⑤', '스펙 — 검사표에서 읽은 규격 · 덮어쓰기', '규격은 검사표 「검사 항목」 칸의 글자(420±1 · 48 +1.0/-0.5 · 1.5 MAX · MIN 40 · 8.00~8.10)에서 읽습니다. 다른 기준을 쓰려면 아래 덮어쓰기 표에 품번 · 항목(또는 No) · 하한 · 상한을 넣습니다.',
         h('div', { class: 'btn-row' },
-          h('button', { type: 'button', class: 'btn', onclick: function () { rows.push({ part: rows.length ? rows[rows.length - 1].part : '', item: '새 항목', lower: null, upper: null, unit: 'mm', kind: 'num' }); save(); render(); } }, '줄 더하기'),
+          h('button', { type: 'button', class: 'btn', onclick: function () { rows.push({ part: parts[0] || '', item: '', lower: null, upper: null, unit: '', kind: 'num' }); save(); render(); } }, '덮어쓰기 줄 더하기'),
           h('button', { type: 'button', class: 'btn', disabled: !rows.length, onclick: function () {
             var wb = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['품번', '검사 항목', '하한', '상한', '단위', '판정 방식']].concat(rows.map(function (s0) { return [s0.part, s0.item, s0.lower, s0.upper, s0.unit, s0.kind === 'okng' ? 'OK/NG' : '수치']; }))), '스펙기준');
-            XLSX.writeFile(wb, '스펙기준표_' + stamp() + '.xlsx');
-          } }, '엑셀로 내려받기'))),
-      rows.length ? h('section', { class: 'card' }, h('div', { class: 'table-wrap' }, t)) : emptyNotice('스펙 기준표가 비어 있습니다.'),
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['품번', '검사 항목', '하한', '상한', '단위', '판정 방식']].concat(rows.map(function (s0) { return [s0.part, s0.item, s0.lower, s0.upper, s0.unit, s0.kind === 'okng' ? 'OK/NG' : '수치']; }))), '스펙덮어쓰기');
+            XLSX.writeFile(wb, '스펙덮어쓰기_' + stamp() + '.xlsx');
+          } }, '덮어쓰기 표 엑셀로'))),
+      parts.length ? parts.map(function (p) {
+        var r = latest[p];
+        return h('section', { class: 'card' }, h('h2', null, p + (r.meta.model && r.meta.part ? ' · ' + r.meta.model : '')),
+          table(['No', '검사 항목', '측정기', '구분', '읽은 규격', '쓰는 기준', ''], r.items.map(L.cleanItem).map(function (it) {
+            var own = L.resolveSpec(it, r.meta.part, []), use = L.resolveSpec(it, r.meta.part, db.overrides);
+            return [it.no, it.label, it.tool, it.subs.join(', '), own.src === 'none' ? h('span', { class: 'st hold' }, '못 읽음') : L.specText(own), use.src === 'override' ? h('b', null, L.specText(use) + ' (덮어씀)') : L.specText(use),
+              h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { rows.push({ part: r.meta.part || r.meta.model, item: it.label || it.no, lower: own.lower, upper: own.upper, unit: own.unit || '', kind: own.kind }); save(); render(); toast('덮어쓰기 표에 넣었습니다 — 하한 · 상한을 고쳐 주세요.'); } }, '덮어쓰기')];
+          }), { nw: [0, 3] }));
+      }) : h('section', { class: 'card' }, h('p', { class: 'note' }, '아직 항목을 읽은 검사표가 없습니다.')),
+      h('section', { class: 'card' }, h('h2', null, '덮어쓰기 표 (' + rows.length + '줄)' + (db.overrideFile ? ' — ' + db.overrideFile : '')),
+        rows.length ? h('div', { class: 'table-wrap' }, t) : h('p', { class: 'note' }, '없음 — 검사표의 규격 글자를 그대로 씁니다.')),
       h('section', { class: 'card' }, h('h2', null, '판정 규칙 (설정에서 바꿈)'),
         h('ul', null,
-          h('li', null, '한 항목이라도 하한 · 상한을 벗어나면 그 로트는 불합격입니다(빈 칸이 함께 있어도).'),
-          h('li', null, '하한 · 상한과 같은 값은 ' + (settings().inclusive ? '합격' : '불합격') + '으로 봅니다.'),
-          h('li', null, '빈 칸이 있으면 ' + (settings().blankAs === 'hold' ? '보류(검사 항목 누락)' : '적힌 칸만으로 판정') + ', 못 읽은 칸(「?」 · 단위 다름)은 보류입니다.'),
-          h('li', null, '단위가 적혀 있으면 길이(mm · cm · μm)와 무게(g · kg)는 기준 단위로 바꿔 비교하고, 종류가 다르면 보류합니다.')))
+          h('li', null, '호기마다, 한 칸이라도 하한 · 상한을 벗어나면 그 호기는 불합격입니다(빈 칸이 함께 있어도).'),
+          h('li', null, '하한 · 상한과 같은 값은 ' + (settings().inclusive ? '합격' : '불합격') + '으로 봅니다(420±1 이면 419 · 421 은 ' + (settings().inclusive ? '합격' : '불합격') + ').'),
+          h('li', null, '육안 항목은 OK / NG(○ · × 도 읽음). NG 는 불합격.'),
+          h('li', null, '빈 칸이 있으면 ' + (settings().blankAs === 'hold' ? '보류(미판정)' : '적힌 칸만으로 판정') + ', 못 읽은 칸(「?」) · 규격을 못 읽은 항목은 보류입니다.'),
+          h('li', null, '값 없이 체크(V · ✓)만 한 수치 칸은 ' + (settings().checkAs === 'pass' ? '확인한 것으로 보고 합격' : '값이 없어 보류') + '입니다.')))
     ];
   }
 
@@ -767,59 +915,60 @@
   function pageSettings() {
     var s = settings();
     var inc = h('select', { 'aria-label': '경계값' }, [['1', '같으면 합격(포함)'], ['0', '같으면 불합격(미포함)']].map(function (o) { return h('option', { value: o[0], selected: (s.inclusive ? '1' : '0') === o[0] }, o[1]); }));
-    var blank = h('select', { 'aria-label': '빈 칸' }, [['hold', '보류 — 검사 누락으로 셈'], ['ignore', '무시 — 적힌 칸만으로 판정']].map(function (o) { return h('option', { value: o[0], selected: s.blankAs === o[0] }, o[1]); }));
+    var blank = h('select', { 'aria-label': '빈 칸' }, [['hold', '보류 — 미판정으로 셈'], ['ignore', '무시 — 적힌 칸만으로 판정']].map(function (o) { return h('option', { value: o[0], selected: s.blankAs === o[0] }, o[1]); }));
+    var chk = h('select', { 'aria-label': '체크만' }, [['pass', '합격 — 확인한 것으로 봄'], ['hold', '보류 — 값이 없으니 미판정']].map(function (o) { return h('option', { value: o[0], selected: s.checkAs === o[0] }, o[1]); }));
     var near = h('input', { type: 'number', min: 0, max: 50, step: 1, value: s.nearPct });
     var backup = h('input', { type: 'file', accept: '.json,application/json' });
     backup.addEventListener('change', function () {
       var f = backup.files[0]; if (!f) return;
       f.text().then(function (t) {
-        var o = JSON.parse(t); if (!o || !Array.isArray(o.plan)) throw new Error('이 도구의 백업 파일이 아닙니다.');
-        db = L.restoreDb(o); save(); toast('백업을 불러왔습니다. PDF 내용은 백업에 없으니 판독하려면 PDF 를 다시 넣어 주세요.'); render();
+        var o = JSON.parse(t); if (!o || o.v !== 2) throw new Error('이 도구(2차)의 백업 파일이 아닙니다.');
+        db = L.restoreDb(o); save(); toast('백업을 불러왔습니다. PDF 내용은 백업에 없으니 그림을 보려면 PDF 를 다시 넣어 주세요.'); render();
       }).catch(function (e) { toast('불러오지 못했습니다: ' + e.message, true); });
     });
     return [
-      pageHead('설정', '판정 규칙 · 파일 이름 규칙 · AI 연결 · 백업'),
+      pageHead('설정', '판정 규칙 · 가릴 영역 · AI 연결 · 백업'),
       h('section', { class: 'card' }, h('h2', null, '판정 규칙'),
-        h('div', { class: 'form-grid' }, fld('하한 · 상한과 같은 값', inc), fld('빈 칸이 있을 때', blank, '불합격 항목이 있으면 빈 칸과 관계없이 불합격'), fld('「경계 근처」 — 공차 폭의 몇 % 안', near, '0 이면 표시하지 않음')),
+        h('div', { class: 'form-grid' }, fld('하한 · 상한과 같은 값', inc, '10장 ④: 공차 안이면 합격'), fld('빈 칸이 있을 때', blank, '불합격 칸이 있으면 빈 칸과 관계없이 불합격'),
+          fld('값 없이 체크(V · ✓)만 한 수치 칸', chk, '양식이 체크만 하는 곳이면 「합격」'), fld('「경계 근처」 — 공차 폭의 몇 % 안', near, '0 이면 표시하지 않음')),
         h('div', { class: 'btn-row', style: 'margin-top:12px' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: function () {
-          db.settings = L.cleanSettings(Object.assign({}, db.settings, { inclusive: inc.value === '1', blankAs: blank.value, nearPct: +near.value })); save(); render(); toast('저장했습니다.');
+          db.settings = L.cleanSettings(Object.assign({}, db.settings, { inclusive: inc.value === '1', blankAs: blank.value, checkAs: chk.value, nearPct: near.value })); save(); render(); toast('저장했습니다.');
         } }, '저장'))),
-      ruleCard(true),
       h('section', { class: 'card' }, h('h2', null, 'AI 에 보낼 그림에서 가리는 영역 (' + db.masks.length + '곳)'),
-        h('p', { class: 'note' }, '② 판독 화면의 「가릴 영역 그리기」로 정합니다. 쪽 크기 대비 비율이라 같은 양식이면 모든 검사표에 같은 자리로 적용됩니다.'),
+        h('p', { class: 'note' }, '② 판독 화면의 「가릴 영역 그리기」로 정합니다. 쪽 크기 대비 비율이라 같은 양식이면 모든 검사표에 같은 자리로 적용됩니다(결재 칸 · 검사자 서명).'),
         db.masks.length ? h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: function () { db.masks = []; save(); render(); } }, '모두 지우기')) : null),
       AIP.settingsCard({ toast: toast, onChange: render }),
       h('section', { class: 'card' }, h('h2', null, '백업'),
-        h('p', { class: 'note' }, '예정 목록 · 기준표 · 파일 목록 · 판독값은 이 브라우저에만 있습니다. 다른 PC 로 옮기거나 브라우저 정리 전에 JSON 으로 받아 두세요. PDF 내용은 백업에 넣지 않습니다(용량).'),
+        h('p', { class: 'note' }, '출하일정 · 파일 목록 · 판독값 · 덮어쓰기 표는 이 브라우저에만 있습니다. 다른 PC 로 옮기거나 브라우저 정리 전에 JSON 으로 받아 두세요. PDF 내용은 백업에 넣지 않습니다(용량).'),
         h('div', { class: 'btn-row' },
           h('button', { type: 'button', class: 'btn', onclick: function () { download('불량제품파악_백업_' + stamp() + '.json', new Blob([JSON.stringify(db)], { type: 'application/json' })); } }, 'JSON 백업 내려받기'),
           h('label', { class: 'btn' }, backup, 'JSON 백업 불러오기'),
-          h('button', { type: 'button', class: 'btn btn-danger', onclick: function () { if (confirm('모든 자료(예정 목록 · 기준표 · 파일 · 판독값)를 지울까요?')) { db = L.emptyDb(); db.cleared = true; S.clearPdf(); docCache = {}; canvasCache = {}; save(); render(); toast('모두 지웠습니다.'); } } }, '모든 자료 지우기')))
+          h('button', { type: 'button', class: 'btn btn-danger', onclick: function () { if (confirm('모든 자료(출하일정 · 파일 · 판독값 · 덮어쓰기 표)를 지울까요?')) { startFresh(); save(); render(); toast('모두 지웠습니다.'); } } }, '모든 자료 지우기')))
     ];
   }
 
   /* ── 라우터 ─────────────────────────────── */
   var PAGES = [
-    { id: 'import', no: '0', t: '자료 넣기', s: '예정 목록 · 기준표 · PDF', fn: pageImport },
-    { id: 'check', no: '①', t: '업로드 점검', s: '누락 · 중복 · 이름 규칙', fn: pageCheck },
+    { id: 'import', no: '0', t: '자료 넣기', s: '출하일정 · 검사표 PDF', fn: pageImport },
+    { id: 'ship', no: '①', t: '출하 대조', s: '검사표 없음 · 불합격 · 미판정', fn: pageShip },
     { id: 'read', no: '②', t: '판독', s: '검사표 보며 값 옮기기 · AI', fn: pageRead },
-    { id: 'result', no: '③', t: '합불 결과', s: '불합격 · 검사 누락 · 월별', fn: pageResult },
+    { id: 'result', no: '③', t: '검사 결과', s: '불합격 리스트 · 엑셀', fn: pageResult },
     { id: 'ai', no: '④', t: 'AI 요약', s: '숫자만 · 품번 가림', fn: pageAi },
-    { id: 'spec', no: '⑤', t: '스펙 기준표', s: '항목 · 하한 · 상한', fn: pageSpec },
+    { id: 'spec', no: '⑤', t: '스펙', s: '읽은 규격 · 덮어쓰기', fn: pageSpec },
     { id: 'settings', no: '설', t: '설정', s: '판정 규칙 · AI · 백업', fn: pageSettings }
   ];
-  function route() { var id = (location.hash || '').replace(/^#\//, '').split('?')[0]; return PAGES.filter(function (p) { return p.id === id; })[0] || (db.plan.length || db.files.length ? PAGES[1] : PAGES[0]); }
+  function route() { var id = (location.hash || '').replace(/^#\//, '').split('?')[0]; if (id === 'check') id = 'ship'; return PAGES.filter(function (p) { return p.id === id; })[0] || (db.ships.length || db.files.length ? PAGES[1] : PAGES[0]); }
   function render() {
     var p = route();
     var nav = document.getElementById('nav'); nav.innerHTML = '';
     PAGES.forEach(function (x) {
       nav.appendChild(h('a', { href: '#/' + x.id, 'aria-current': x === p ? 'page' : null }, h('span', { class: 'no' }, x.no), h('span', { class: 't' }, x.t), h('span', { class: 's' }, x.s)));
     });
-    var c = rec().counts;
-    document.getElementById('dataChip').textContent = db.plan.length || db.files.length ? '예정 ' + c.plan + '로트 · PDF ' + c.files + '개 · 불합격 ' + c.fail + ' · 검사 누락 ' + (c.missing + c.wait) : '자료 없음';
+    var c = analysis().counts;
+    document.getElementById('dataChip').textContent = db.ships.length || db.files.length ? '출하 ' + c.ships + '대 · 검사표 없음 ' + c.none + ' · 불합격 ' + c.fail + ' · 미판정 ' + c.undecided : '자료 없음';
     var b = document.getElementById('sampleBanner');
     b.hidden = !db.sample;
-    b.textContent = '지금 보시는 것은 가상 샘플입니다(가짜 품번 QP-…, 로트 A26…, 손글씨처럼 그린 검사표 32장). 업로드 누락 · 중복 · 이름 어긋남 · 불합격을 일부러 심어 두었습니다. 실제 자료를 넣기 전에 설정의 「모든 자료 지우기」를 해 주세요.';
+    b.textContent = '지금 보시는 것은 가상 샘플입니다(가짜 모델 MODEL-A100 · B200, 품번 QA-…, 검사표 6장 — 글자 층 4 · 스캔 그림 2, 기준일 ' + (db.refDate || '') + '). 실제 자료를 넣기 전에 설정의 「모든 자료 지우기」를 해 주세요.';
     main.innerHTML = '';
     add(main, p.fn());
     document.title = p.t + ' — 불량 제품 파악';
@@ -828,7 +977,13 @@
   window.addEventListener('hashchange', function () { ui.drawMask = false; render(); main.focus(); window.scrollTo(0, 0); });
   var lastW = window.innerWidth;
   window.addEventListener('resize', function () { clearTimeout(render._r); render._r = setTimeout(function () { if (Math.abs(window.innerWidth - lastW) > 60 && route().id === 'read') { lastW = window.innerWidth; render(); } }, 300); });
-  // 처음 열면 바로 체험할 수 있게 — 아무 자료도 없으면 샘플을 불러옵니다
-  if (!db.plan.length && !db.files.length && !db.specs.length && !db.cleared) { loadSample(); }
-  render();
+  // 처음 열면 바로 체험할 수 있게 — 아무 자료도 없으면 샘플을 불러옵니다(1단계 자료는 형식이 달라 새 샘플로)
+  if (db.legacy) setTimeout(function () { toast('2차에서 자료 형식(출하일정 · 호기)이 바뀌어 1단계 자료 대신 새 샘플로 시작합니다.'); }, 300);
+  if (!db.ships.length && !db.files.length && !db.cleared) { loadSample(); }
+  else {
+    render();
+    // 글자 층을 아직 확인하지 않은 파일(백업을 불러온 경우 등)
+    var unchecked = db.files.filter(function (f) { return f.hasPdf !== false && f.text == null && !db.readings[f.id]; });
+    if (unchecked.length) autoReadAll(unchecked);
+  }
 })();

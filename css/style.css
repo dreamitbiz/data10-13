@@ -365,3 +365,39 @@ table.list tr.row-missing td { background: #faf6fe; }
 table.list.spec input { width: 100%; min-width: 64px; min-height: 36px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; }
 table.list.spec select { min-height: 36px; border: 1px solid var(--line); border-radius: 8px; }
 table.list td.nw { white-space: nowrap; }
+
+/* ── 2차 (2026-10-28) — 자주 검사 CHECK SHEET 판독 표 · 출하 대조 ─────────── */
+.read-grid { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1360px) { .read-grid { grid-template-columns: minmax(0, 1fr) 520px; } }
+.read-form { position: static; }   /* 항목 표가 길어 화면보다 높을 수 있음 */
+.meta-grid.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 560px) { .meta-grid.six { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.meta-grid .field input { min-height: 40px; }
+.field.from-name input, input.from-name { background: #fff4d6; border-color: #e8cf85; }
+table.list.sheet-grid { min-width: 100%; width: auto; }
+table.list.sheet-grid th, table.list.sheet-grid td { padding: 4px 6px; vertical-align: middle; }
+table.list.sheet-grid td.no { text-align: center; font-weight: 700; }
+table.list.sheet-grid td.lab { min-width: 110px; }
+table.list.sheet-grid td.lab small { display: block; color: var(--muted); font-size: .76rem; }
+table.list.sheet-grid td.lab small.bad { color: #9a2a12; font-weight: 700; }
+table.list.sheet-grid td.sub { font-size: .8rem; color: var(--muted); text-align: center; }
+table.list.sheet-grid th.hcol { min-width: 84px; position: relative; padding-right: 20px; }
+table.list.sheet-grid th.hcol input { width: 100%; min-height: 34px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 6px; font-weight: 700; }
+table.list.sheet-grid th.hcol .x { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 1rem; padding: 2px; }
+table.list.sheet-grid td.v input { width: 78px; min-height: 36px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 6px; text-align: right; font-size: .98rem; background: #fff; }
+table.list.sheet-grid td.v input.low { background: #fff4d6; }
+table.list.sheet-grid td.v.pass input { border-color: #8fc8a4; }
+table.list.sheet-grid td.v.near input { border-color: #e0b44a; }
+table.list.sheet-grid td.v.chk input { border-color: #8fb3e8; }
+table.list.sheet-grid td.v.fail input { border-color: #d4573f; background: #fdecea; color: #9a2a12; font-weight: 700; }
+table.list.sheet-grid td.v.hold input { border-color: #e0b44a; background: #fffbef; }
+table.list.sheet-grid td.pr input { width: 120px; min-height: 34px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 6px; }
+table.list.sheet-grid tr.first td { border-top: 2px solid var(--line); }
+table.list.sheet-grid tfoot th, table.list.sheet-grid tfoot td { background: #eef2f7; }
+.jd-detail { margin: 8px 0 0; min-height: 1.2em; }
+.dd { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dd.soon { color: #9a2a12; font-weight: 800; }
+.dd.past { color: var(--muted); }
+.ref-date { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.ref-date .field input { min-height: 40px; }
+pre.prompt { white-space: pre-wrap; background: #fafbfd; border: 1px solid var(--line); border-radius: 10px; padding: 10px; overflow-wrap: anywhere; }
