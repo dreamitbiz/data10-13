@@ -459,7 +459,12 @@
    "navy": "#0d2a5c",
    "navy2": "#081d42",
    "brand": "#1a4fa0",
-   "brandDark": "#123a78"
+   "brandDark": "#123a78",
+   "accent": "#ff9a8f"
+  },
+  "company": {
+   "name": "건화",
+   "en": "KUNHWA"
   }
  }
 }
