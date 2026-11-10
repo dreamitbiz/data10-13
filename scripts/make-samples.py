@@ -10,7 +10,9 @@
 - samples/공유폴더_샘플/*.pdf   검사표 6장. 파일 이름은 규칙 없이(10장 ② 의 예처럼) — 「모델-호기」 「img00001」 「모델 상부 #호기」 「모델 하부센터 (날짜)」 「날짜~날짜 작업」
     · 글자 층 있음 4장 — 태블릿 · 엑셀로 채워 PDF 로 저장한 경우(값까지 글자). 도구가 칸 자리로 바로 읽음
     · 그림만 2장 — 손으로 적어 스캔한 경우(글자 층 없음). 사람이 옮기거나 AI 반자동
+    · 여러 쪽 1장(2026-11-10 답 ④) — 「모델-호기」 이름의 합본: 1쪽 자주 검사(글자 층) + 2쪽 시트 부착 체크시트(스캔, 90° 누운 채)
 - samples/출하일정_샘플.xlsx     출하일 · 모델 · 품번 · 호기 · 수량 (호기 범위 「315015~315016」 한 줄 포함)
+- samples/출하일정_초대형형식_샘플.xlsx  초대형 출하일정 엑셀의 칸 모양(2026-11-10 답 ③ 사진의 열 이름 · 두 줄 머리 · 「월/일」 출하예정)만 본뜬 가상 표
 - js/sample-data.js             파일 목록 + 정답(시험 · 「가상 AI 답」 용) + 가릴 영역
 - js/sample-pdfs.js             PDF 의 base64 사본(file:// 로 열어도 샘플이 열리도록, 필요할 때만 불러옴)
 """
@@ -122,6 +124,12 @@ e1['6'] = 'NG'                                     # 외관 NG → 불합격
 add('1013~1015 작업.pdf', 'scan', 'A', '2026-10-15', [('314505', e1)], {'6': '찍힘 — 보수 후 재검'})
 f1 = g('A')
 add('img00002.pdf', 'text', 'A', '2026-10-08', [('314499', f1)])   # 출하일정에 없는 호기
+m1 = g('A')
+add('MODEL-A100-314506.pdf', 'multi', 'A', '2026-11-02', [('314506', m1)])   # 합본 — 1쪽 자주 검사 + 2쪽 시트(아래 SEAT)
+
+# 시트 부착 체크시트(2쪽) — 모델링 뷰의 풍선마다 체크. 풍선 24개 중 1개는 체크 없음 → 불합격
+SEAT = {'process': '시트 부착', 'date': '2026-11-02', 'mgmt': 'QF-ST-006', 'rev': '00', 'model': 'MODEL-A100', 'name': '사이드 프레임',
+        'part': 'QA-70011', 'hogi': '314506', 'missing': ('VIEW B', 2), 'balloons': 24}
 
 # ── 손글씨 획 (1단계 샘플과 같은 방식) ──────────────────
 def arc(cx, cy, rx, ry, a0, a1, n=14):
@@ -396,6 +404,104 @@ def draw_sheet(c, sh, seed):
     c.drawString(L0 + 4, 26, '가상 샘플 — 모델 · 품번 · 치수 · 값은 모두 지어낸 것입니다.')
 
 
+def draw_seat(c, seed):
+    """시트 부착 체크시트(가로) — 머리 줄(관리 번호 · REV · MODEL · PART NAME · P/No. · 호기수 · 검사일 · 결재) + 모델링 뷰 4칸의 풍선"""
+    S = SEAT
+    pen = Pen(c, seed)
+    c.setStrokeColorRGB(0.15, 0.15, 0.15)
+    c.setFillColorRGB(0.1, 0.1, 0.1)
+    rect(c, L0, 20, R0, H - 22, 1.0)
+    c.setFont('KR', 18)
+    c.drawString(40, Y(52), '시트 부착 체크시트 (SEAT)')
+    heads = [('관리 번호', 90), ('REV.', 40), ('MODEL', 90), ('PART NAME', 100), ('P/No.', 80), ('호기수', 70), ('검사일', 70)]
+    x = L0 + 10
+    for (hd, wd), v in zip(heads, [S['mgmt'], S['rev'], S['model'], S['name'], S['part'], None, None]):
+        rect(c, x, 64, x + wd, 84)
+        rect(c, x, 84, x + wd, 108)
+        text(c, x + wd / 2, 78, hd, 7.5, center=True)
+        if v:
+            text(c, x + wd / 2, 100, v, 7.5, center=True)
+        x += wd
+    pen.write(L0 + 10 + 400 + 8, Y(102), S['hogi'], 9)          # 호기수 칸
+    pen.write(L0 + 10 + 470 + 12, Y(102), '11.02', 9)           # 검사일 칸
+    bx = x + 10                                       # 결재 칸(입안 · 심사 · 결정) — 시트 양식은 자리가 다름
+    rect(c, bx, 56, R0 - 10, 108)
+    hline(c, bx, R0 - 10, 70)
+    for i, t in enumerate(['입 안', '심 사', '결 정']):
+        text(c, bx + 26 + i * 52, 66, t, 7.5, center=True)
+        if i:
+            vline(c, bx + i * 52, 56, 108)
+        pen.scribble(bx + 8 + i * 52, Y(100), 32, 18)
+    SIGN_BOXES.append(('시트 결재 칸', bx - 3, 53, R0 - 7, 111))
+    r = random.Random(seed)
+    views = [('VIEW A', 40, 130, 390, 330), ('VIEW B', 410, 130, 800, 330), ('VIEW C', 40, 350, 390, 550), ('VIEW D', 410, 350, 800, 550)]
+    n = 0
+    for vi, (vn, x0, t0, x1, t1) in enumerate(views):
+        rect(c, x0, t0, x1, t1, 0.6)
+        text(c, (x0 + x1) / 2, t1 - 6, vn, 8, center=True)
+        c.setLineWidth(0.5)
+        rect(c, x0 + 30, t0 + 40, x1 - 30, t1 - 40, 0.5)        # 지어낸 단순한 틀
+        for k in range(6):
+            n += 1
+            bxp = x0 + 50 + k * (x1 - x0 - 100) / 5
+            btp = t0 + 30 + (k % 2) * 110
+            c.setStrokeColorRGB(0.75, 0.1, 0.1)
+            c.setDash(2, 2)
+            c.circle(bxp, Y(btp), 9)
+            c.setDash()
+            c.setStrokeColorRGB(0.15, 0.15, 0.15)
+            if not (vn == S['missing'][0] and k == S['missing'][1]):
+                pen.write(bxp - 4, Y(btp) - 3, '✓', 9)
+    assert n == S['balloons']
+    c.setFont('KR', 6.5)
+    c.setFillColorRGB(0.4, 0.4, 0.4)
+    c.drawString(L0 + 4, 26, '가상 샘플 — 모델 · 품번 · 그림 · 값은 모두 지어낸 것입니다.')
+
+
+def raster(pdf_bytes, seed, turn=0):
+    """벡터 PDF → 흐리고 살짝 기운 스캔 그림(JPEG). turn=90 이면 시계 반대로 눕힘(돌아간 스캔 흉내)"""
+    r = random.Random(seed)
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        (tmp / 'a.pdf').write_bytes(pdf_bytes)
+        subprocess.run(['pdftoppm', '-r', '120', '-gray', '-png', '-singlefile', str(tmp / 'a.pdf'), str(tmp / 'a')], check=True)
+        im = Image.open(tmp / 'a.png').convert('L')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    im = im.rotate(r.uniform(-0.7, 0.7), resample=Image.BICUBIC, fillcolor=255, expand=False)
+    if turn:
+        im = im.rotate(turn, expand=True)
+    im = im.filter(ImageFilter.GaussianBlur(0.5))
+    px = im.load()
+    for _ in range(2500):
+        x, y = r.randrange(im.width), r.randrange(im.height)
+        px[x, y] = max(0, px[x, y] - r.randrange(60, 160))
+    jb = io.BytesIO()
+    im.save(jb, 'JPEG', quality=62)
+    jb.seek(0)
+    return jb
+
+
+def make_multi(sh, seed):
+    """합본 — 1쪽 자주 검사(글자 층) + 2쪽 시트 부착(스캔 그림, 90° 누움 → 세로 쪽)"""
+    one = io.BytesIO()
+    c1 = canvas.Canvas(one, pagesize=(W, H), invariant=1)
+    draw_seat(c1, seed + 1)
+    c1.showPage()
+    c1.save()
+    seat_img = raster(one.getvalue(), seed + 2, turn=90)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(W, H), invariant=1)
+    c.setTitle('자주 검사 CHECK SHEET + 시트 부착 (가상 샘플)')
+    draw_sheet(c, dict(sh, kind='text'), seed)
+    c.showPage()
+    c.setPageSize((H, W))
+    c.drawImage(ImageReader(seat_img), 0, 0, H, W)
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
 def make_pdf(sh, seed):
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(W, H), invariant=1)
@@ -440,12 +546,25 @@ for old in OUT_PDF.glob('*.pdf'):
 pdf_b64, file_meta, truth = {}, [], {}
 for i, sh in enumerate(SHEETS):
     SIGN_BOXES.clear()
-    data = make_pdf(sh, 7000 + i)
+    if sh['kind'] == 'multi':
+        data = make_multi(sh, 7000 + i)
+        seat_box = [b for b in SIGN_BOXES if b[0] == '시트 결재 칸'][0]
+        SIGN_BOXES[:] = [b for b in SIGN_BOXES if b[0] != '시트 결재 칸']
+    else:
+        data = make_pdf(sh, 7000 + i)
     if sh['kind'] == 'scan':
         data = scanify(data, 8000 + i)
     (OUT_PDF / sh['name']).write_bytes(data)
     pdf_b64[sh['name']] = base64.b64encode(data).decode('ascii')
-    file_meta.append({'name': sh['name'], 'size': len(data), 'kind': sh['kind']})
+    file_meta.append({'name': sh['name'], 'size': len(data), 'kind': sh['kind']} if sh['kind'] != 'multi'
+                     else {'name': sh['name'], 'size': len(data), 'kind': 'multi', 'pages': ['text', 'scan'], 'rot': {'2': 90}})
+    if sh['kind'] == 'multi':
+        truth[sh['name'] + '#2'] = {
+            'meta': {'date': SEAT['date'], 'process': SEAT['process'], 'model': SEAT['model'], 'part': SEAT['part'], 'name': SEAT['name'], 'mgmt': SEAT['mgmt']},
+            'items': [{'no': '1', 'label': '시트 부착 확인(모델링 뷰 풍선 체크)', 'tool': '육안', 'subs': [], 'kind': 'attach'}],
+            'hogis': [{'no': SEAT['hogi'], 'values': {'1': '%d/%d' % (SEAT['balloons'] - 1, SEAT['balloons'])}}],
+            'problems': {'1': '%s %d번째 풍선 체크 없음' % (SEAT['missing'][0], SEAT['missing'][1] + 1)},
+        }
     m = MODELS[sh['m']]
     truth[sh['name']] = {
         'meta': {'date': sh['date'], 'process': m['process'], 'model': m['model'], 'part': m['part'], 'name': m['name'], 'mgmt': m['mgmt']},
@@ -454,6 +573,9 @@ for i, sh in enumerate(SHEETS):
         'problems': sh['problems'],
     }
 masks = [{'x': round(x0 / W, 4), 'y': round(t0 / H, 4), 'w': round((x1 - x0) / W, 4), 'h': round((t1 - t0) / H, 4), 'label': lab} for lab, x0, t0, x1, t1 in SIGN_BOXES]
+# 공정별 기본 가릴 영역 — 시트 양식은 결재 칸 자리가 달라 따로(쪽을 바로 세운 가로 기준 비율). 열쇠는 공정명의 비교 낱말(공백 뺀 소문자)
+lab, x0, t0, x1, t1 = seat_box
+mask_procs = {SEAT['process'].replace(' ', '').lower(): [{'x': round(x0 / W, 4), 'y': round(t0 / H, 4), 'w': round((x1 - x0) / W, 4), 'h': round((t1 - t0) / H, 4), 'label': lab}]}
 
 # 출하일정 — 출하일 · 고객사 · 모델 · 품번 · 품명 · 호기 · 수량
 A, B = MODELS['A'], MODELS['B']
@@ -488,6 +610,28 @@ for col, wdt in zip('ABCDEFGH', [12, 10, 13, 11, 14, 16, 6, 12]):
     ws.column_dimensions[col].width = wdt
 wb.save(ROOT / 'samples' / '출하일정_샘플.xlsx')
 
+# 초대형 출하일정 형식(2026-11-10 답 ③ 사진의 칸 모양) — 제목 줄 · 두 줄 머리(하부 아래 Center/Side) · 「모   델」 띄어 쓴 머리 ·
+# 품번 칸 없음 · 출하예정은 연도 없는 「월/일」 글자. 브랜드 · 회사 · 실제 모델 · 호기는 넣지 않고 지어낸 값만.
+wb2 = Workbook()
+w2 = wb2.active
+w2.title = '초대형'
+w2.append(['초대형 ALC 출하일정 (가상 샘플)'])
+w2['A1'].font = Font(bold=True, size=14)
+w2.append([])
+w2.append(['SS', None, '순번', '연번', '모   델', '호기', '출고처', '참고 호기수', '출하예정', '상부', '하부', None, 'Line', '비   고'])
+w2.append([None, None, None, None, None, None, None, None, None, None, 'Center', 'Side', None, None])
+for row in (3, 4):
+    for cell in w2[row]:
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill('solid', fgColor='D9D9D9')
+big = [('3', '11/11', 2, 19, 'MODEL-C300L', '520101', 'EA', '', '11/10'),
+       ('4', '11/11', 3, 54, 'MODEL-D500', '610907', 'KR', '30호기(센터)', '11/10'),
+       ('5', '11/12', 4, 55, 'MODEL-A100L', '314501', 'EA', '', '11/12'),
+       ('6', '11/13', 5, 56, 'MODEL-C300L', '520102~520103', 'EA', '', '11/14')]
+for a, b2, sn, yn, mo, hg, dst, ref, due in big:
+    w2.append([a, b2, sn, yn, mo, hg, dst, ref or None, due, None, None, None, None, None])
+wb2.save(ROOT / 'samples' / '출하일정_초대형형식_샘플.xlsx')
+
 ship_rows = []   # 앱이 엑셀을 읽은 것과 같은 모양(호기 범위는 펼침) — 테스트가 parseShip 결과와 맞춰 봄
 for d, mo, pt, nm, hg, q, note in ships:
     hs = [str(hg)] if '~' not in str(hg) else [str(x) for x in range(int(hg.split('~')[0]), int(hg.split('~')[1]) + 1)]
@@ -499,6 +643,7 @@ sample = {
     'files': file_meta,
     'truth': truth,
     'masks': masks,
+    'maskProcs': mask_procs,
     'shipFile': '출하일정_샘플.xlsx',
     'ships': ship_rows,
 }
