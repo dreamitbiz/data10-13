@@ -174,6 +174,41 @@ ok((await db()).overrides.length === 1, '읽은 규격을 덮어쓰기 표로 �
 for (const hsh of ['#/settings', '#/import']) await go(hsh);
 ok(true, '설정 · 자료 넣기 화면 열림');
 
+// 4차(2026-11-10) — 모델별 규격(체크한 모델 · 규격 고르기) · 가릴 영역 틀(공정명 자동 · 바꾸기 · 글자 자리 짐작) · 출하일정 세 칸
+await go('#/read');
+await click('.read-bar .tabs button', '전체');
+await pickFile('MODEL-A100-314501.pdf');
+await page.locator('details.block summary', { hasText: '검사 항목 고치기' }).click();
+const lab2 = page.locator('details.block table.spec tbody tr').nth(1).locator('input').nth(1);
+await lab2.fill('MODEL-A100 SPEC:420±1 MODEL-A100E SPEC:418±1'); await lab2.dispatchEvent('change'); await page.waitForTimeout(500);
+ok(await page.locator('.model-pick').count() === 1 && await page.locator('select.spec-pick').count() === 1, '한 칸에 모델별 규격 둘 — 「체크한 모델」 · 「규격 고르기」 가 나옴');
+ok(await page.locator('table.sheet-grid td.v.hold').count() >= 3, '모델을 모르면 그 칸은 보류(노랑) — 첫 규격만 읽지 않음');
+await page.locator('.model-pick select').selectOption('MODEL-A100'); await page.waitForTimeout(500);
+ok(await page.locator('table.sheet-grid td.v.hold').count() === 0 && /모델 MODEL-A100/.test(await page.locator('table.sheet-grid td.lab').nth(1).innerText()), '「MODEL-A100」 을 고르면 그 규격(419~421)으로 판정');
+await page.locator('select.spec-pick').selectOption('1'); await page.waitForTimeout(500);
+ok(await page.locator('table.sheet-grid td.v.fail').count() >= 1, '규격을 직접 「MODEL-A100E 417~419」 로 고르면 420 근처 값은 불합격');
+await page.locator('select.spec-pick').selectOption(''); await page.waitForTimeout(400);
+// 가릴 영역 — 공정명 「가공」 → ① 4칸 틀 자동
+const procIn = page.locator('.meta-grid input[aria-label="제작 공정명"]');
+await procIn.fill('가공'); await procIn.dispatchEvent('change'); await page.waitForTimeout(800);
+ok(await page.locator('.page-wrap .mask').count() === 4 && /가공 양식.*자동/.test(await page.locator('.card p.note', { hasText: 'AI 에 보낼 때 가리는 영역' }).innerText()), '공정명 「가공」 → ① 제작 · 가공형 4칸 틀(자동)');
+await click('button', '가릴 영역 고치기');
+await page.locator('.mask-help select[aria-label*="가릴 영역 틀"]').selectOption('top1'); await page.waitForTimeout(800);
+ok(await page.locator('.page-wrap .mask').count() === 1, '틀을 ② 상단 결재란 1칸형으로 바꾸면 1칸');
+await click('button', '글자 자리로 짐작(이 쪽)'); await page.waitForTimeout(800);
+ok(await page.locator('.page-wrap .mask').count() === 3 && /이 파일 · 이 쪽만/.test(await page.locator('.card p.note', { hasText: 'AI 에 보낼 때 가리는 영역' }).innerText()), '글자 층 쪽 — 「입안 · 심사 · 결정」 · 「검사자」 자리로 3곳 짐작(이 쪽만)');
+await shot('read_4th');
+await go('#/settings');
+ok(await page.locator('table select[aria-label*="가공"]').count() >= 1 && await page.locator('table select[aria-label*="가공"]').first().inputValue() === 'top1', '설정 — 공정별 틀 표(가공 = 고른 틀)');
+await page.locator('table select[aria-label*="가공"]').first().selectOption(''); await page.waitForTimeout(300);
+ok(!('가공' in ((await db()).maskTpl || {})), '설정에서 「자동」 으로 되돌림');
+await go('#/import');
+await page.locator('input[type=file]').nth(0).setInputFiles(path.join(root, 'samples/출하일정_대형형식_샘플.xlsx'));
+await page.waitForTimeout(600);
+const pend = await page.locator('main').innerText();
+ok(await page.locator('label.opt input[type=checkbox]').first().isChecked() && /호기 4개/.test(pend) && /출하예정\s+모델\s+호기/.test(pend) && /알림 1건/.test(pend), '대형 형식 출하일정 — 세 칸만(품번 · 수량 · BOOM 무시) · 호기 4개 · 알림 1건(연도)');
+await click('button', '취소');
+
 // 폭별 가로 넘침
 async function overflow() {
   return page.evaluate(() => {

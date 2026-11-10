@@ -632,6 +632,42 @@ for a, b2, sn, yn, mo, hg, dst, ref, due in big:
     w2.append([a, b2, sn, yn, mo, hg, dst, ref or None, due, None, None, None, None, None])
 wb2.save(ROOT / 'samples' / '출하일정_초대형형식_샘플.xlsx')
 
+# 소형 · 대형 출하일정 형식(2026-11-10 4차 ③) — 파일마다 칸 구성이 달라도 「모델 · 호기 · 출하예정」 세 칸만 찾아 씀을 보이려는 가상 표.
+# 소형: 머리 한 줄 · 엑셀 날짜 · 출하예정이 아직 빈 줄. 대형: 제목 · 작성일 줄 · 두 줄 머리(BOOM 아래 반입/출하) · 「호기수(참고)」 가 「호기」 앞 ·
+# 품번 · 수량 칸도 있지만 세 칸만 읽음 · 「11/10(화)」 처럼 요일이 붙은 날짜.
+wb3 = Workbook()
+w3 = wb3.active
+w3.title = '소형'
+w3.append(['No', '모델', '호기', '출하예정', '상부', '하부', 'Line', '비고'])
+for i, (mo, hg, due, up, lo, ln, note) in enumerate([
+        ('MODEL-A100', '314501', '2026-11-12', 'O', 'O', 'L1', ''),
+        ('MODEL-A100', '314502', '2026-11-12', 'O', '', 'L1', ''),
+        ('MODEL-B200', '315010', '2026-11-13', '', 'O', 'L2', ''),
+        ('MODEL-B200', '315011', None, '', '', 'L2', '일정 미정')]):
+    w3.append([i + 1, mo, hg, dt.date.fromisoformat(due) if due else None, up or None, lo or None, ln, note or None])
+    if due:
+        w3.cell(w3.max_row, 4).number_format = 'yyyy-mm-dd'
+for cell in w3[1]:
+    cell.font = Font(bold=True)
+wb3.save(ROOT / 'samples' / '출하일정_소형형식_샘플.xlsx')
+
+wb4 = Workbook()
+w4 = wb4.active
+w4.title = '대형'
+w4.append(['대형 출하일정 (가상 샘플)'])
+w4.append([None, None, None, None, None, None, None, None, '작성 2026-11-10'])
+w4.append(['연번', '모 델 명', '호기수(참고)', '호  기', '품번', '수량', '출하 예정', '상부', 'BOOM', None, 'Line', '비 고'])
+w4.append([None, None, None, None, None, None, None, None, '반입', '출하', None, None])
+for row in (3, 4):
+    for cell in w4[row]:
+        cell.font = Font(bold=True)
+for yn, mo, ref, hg, pt, q, due, note in [
+        (1, 'MODEL-A100', '12호기', '314503', 'QA-70011', 1, '11/10(화)', None),
+        (2, 'MODEL-B200', '3호기', '315012~315013', 'QA-80022', 2, '11월 12일', '2대'),
+        (3, 'MODEL-C300', '7호기', '520104', None, 1, '11/14(금)', None)]:
+    w4.append([yn, mo, ref, hg, pt, q, due, None, None, None, None, note])
+wb4.save(ROOT / 'samples' / '출하일정_대형형식_샘플.xlsx')
+
 ship_rows = []   # 앱이 엑셀을 읽은 것과 같은 모양(호기 범위는 펼침) — 테스트가 parseShip 결과와 맞춰 봄
 for d, mo, pt, nm, hg, q, note in ships:
     hs = [str(hg)] if '~' not in str(hg) else [str(x) for x in range(int(hg.split('~')[0]), int(hg.split('~')[1]) + 1)]
