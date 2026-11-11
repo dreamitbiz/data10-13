@@ -511,17 +511,19 @@
   "slides": [
    {
     "image": "images/slide-1.jpg",
-    "tone": "light",
-    "caption": "건화 본사"
+    "tone": "dark"
    },
    {
     "image": "images/slide-2.jpg",
-    "tone": "light"
+    "tone": "dark"
    },
    {
     "image": "images/slide-3.jpg",
-    "tone": "light",
-    "caption": "용접 현장"
+    "tone": "dark"
+   },
+   {
+    "image": "images/slide-4.jpg",
+    "tone": "dark"
    }
   ]
  }
