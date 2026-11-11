@@ -200,7 +200,8 @@ window.AUTH_CONFIG = {
         "en": "KUNHWA",
         "logo": "images/logo.png",
         "logoH": 40
-      }
+      },
+      "heroMode": "design"
     }
   }
 };
