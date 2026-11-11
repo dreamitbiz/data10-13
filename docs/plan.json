@@ -503,7 +503,9 @@
   },
   "company": {
    "name": "건화",
-   "en": "KUNHWA"
+   "en": "KUNHWA",
+   "logo": "images/logo.png",
+   "logoH": 40
   }
  }
 }
